@@ -34,3 +34,10 @@ Files include:
 - `job.log`
 - `status.json`
 - `output/*.xyz`
+
+## Analysis-level results (Stage 1)
+
+The backend now provides a generic, persistent table-result API at `/analysis-results`.
+See [docs/analysis-results.md](../../../docs/analysis-results.md) for the schema,
+example `curl` requests, limits, storage location, and tests. Existing plugin
+execution remains unchanged; the new API does not yet run computations.
