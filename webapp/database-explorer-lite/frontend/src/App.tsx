@@ -5,6 +5,7 @@ import GridLayout, { WidthProvider } from 'react-grid-layout'
 import TopBar from './components/TopBar'
 import MoleculeViewer from './components/MoleculeViewer'
 import PlotPanel from './components/PlotPanel'
+import AnalysisResultPlot, { type FullDataPlotKind } from './components/AnalysisResultPlot'
 import DataTable from './components/DataTable'
 import ManagementPage from './components/ManagementPage'
 import InfoPanel from './components/InfoPanel'
@@ -137,6 +138,17 @@ export default function App() {
   const addPlot = useStore(s => s.addPlot)
   const updatePlot = useStore(s => s.updatePlot)
   const resetWorkspace = useStore(s => s.resetWorkspace)
+
+  // Dataset-level analysis plots are independent of per-molecule plot state.
+  // They live in the same Visualization workspace/grid without changing legacy plots.
+  const [analysisPlots, setAnalysisPlots] = useState<Array<{ id: string; kind: FullDataPlotKind; panel: { i: string; x: number; y: number; w: number; h: number } }>>([])
+  const analysisPlotsRef = useRef(analysisPlots)
+  analysisPlotsRef.current = analysisPlots
+
+  const addFullDataPlot = (kind: FullDataPlotKind) => {
+    const id = `analysis_${Math.random().toString(36).slice(2, 10)}`
+    setAnalysisPlots(current => [...current, { id, kind, panel: { i: id, x: 0, y: 9999, w: 6, h: 9 } }])
+  }
 
   const VIEWER_KEY = 'viewer'
 
@@ -386,8 +398,7 @@ export default function App() {
             <>
               <span className="notice-dot notice-dot-idle" />
               <span>
-                Select files in the toolbar above, then click{' '}
-                <strong style={{ color: 'var(--fg)' }}>Build Dataset</strong> to begin.
+                Load molecules in Management, or select a Full Data plot to explore saved analysis results.
               </span>
             </>
           )}
@@ -495,10 +506,22 @@ export default function App() {
 
             <div className="action-bar-sep" />
 
+            <button className="btn-action" onClick={() => addFullDataPlot('scatter-full')}>
+              <SquarePlus size={14} />
+              2D Scatter · Full Data
+            </button>
+
+            <button className="btn-action" onClick={() => addFullDataPlot('hist-full')}>
+              <BarChart size={14} />
+              Histogram · Full Data
+            </button>
+
+            <div className="action-bar-sep" />
+
             <button
               className="btn-action btn-danger"
               onClick={() => setConfirmResetOpen(true)}
-              disabled={!hasDataset}
+              disabled={!hasDataset && analysisPlots.length === 0}
             >
               <Trash2 size={14} />
               Reset
@@ -518,7 +541,7 @@ export default function App() {
             )}
 
             <div className="plot-area">
-              {!hasDataset ? (
+              {!hasDataset && analysisPlots.length === 0 ? (
                 <EmptyState />
               ) : (
                 <RGL
@@ -542,6 +565,12 @@ export default function App() {
                           w: item.w,
                           h: item.h,
                         })
+                      } else if (item.i.startsWith('analysis_')) {
+                        const plot = analysisPlotsRef.current.find(p => p.id === item.i)
+                        if (plot && (plot.panel.x !== item.x || plot.panel.y !== item.y || plot.panel.w !== item.w || plot.panel.h !== item.h)) {
+                          setAnalysisPlots(current => current.map(p => p.id === item.i
+                            ? { ...p, panel: { i: item.i, x: item.x, y: item.y, w: item.w, h: item.h } } : p))
+                        }
                       } else {
                         const plot = currentPlots.find(p => p.id === item.i)
 
@@ -575,9 +604,15 @@ export default function App() {
                     )
                   })}
 
-                  <div key={VIEWER_KEY} className="card" data-grid={viewerLayout}>
+                  {analysisPlots.map(plot => (
+                    <div key={plot.id} className="card" data-grid={plot.panel}>
+                      <AnalysisResultPlot plotId={plot.id} kind={plot.kind} onRemove={() => setAnalysisPlots(current => current.filter(p => p.id !== plot.id))} />
+                    </div>
+                  ))}
+
+                  {hasDataset && <div key={VIEWER_KEY} className="card" data-grid={viewerLayout}>
                     <MoleculeViewer />
-                  </div>
+                  </div>}
                 </RGL>
               )}
             </div>
@@ -603,6 +638,7 @@ export default function App() {
                 className="btn-danger"
                 onClick={() => {
                   resetWorkspace()
+                  setAnalysisPlots([])
                   setStagedSources([])
                   setPendingRef(null)
                   setConfirmResetOpen(false)
