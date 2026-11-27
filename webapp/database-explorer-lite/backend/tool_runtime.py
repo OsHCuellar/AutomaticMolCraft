@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import traceback
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List
+
+from analysis_results import AnalysisResultError, validate_analysis_result
 
 TOOLS_DIR = (Path(__file__).parent / "tools").resolve()
 
@@ -111,17 +114,18 @@ def discover_tools() -> tuple[list[ToolSpec], list[Dict[str, str]]]:
     tools: list[ToolSpec] = []
     errors: list[Dict[str, str]] = []
 
-    if not TOOLS_DIR.exists():
+    tools_dir = Path(os.environ.get("MOLCRAFT_TOOLS_DIR", str(TOOLS_DIR))).resolve()
+    if not tools_dir.exists():
         return tools, errors
 
-    for manifest_path in sorted(TOOLS_DIR.glob("*/manifest.json")):
+    for manifest_path in sorted(tools_dir.glob("*/manifest.json")):
         try:
             spec = _validate_manifest(manifest_path, _read_json(manifest_path))
             tools.append(spec)
         except Exception as exc:
             errors.append(
                 {
-                    "path": str(manifest_path.relative_to(TOOLS_DIR.parent)),
+                    "path": str(manifest_path.relative_to(tools_dir.parent)),
                     "error": str(exc),
                 }
             )
@@ -261,7 +265,7 @@ def validate_tool_result(result: Any, dataset: Dict[str, Any]) -> Dict[str, Any]
 
     normalized: Dict[str, Any] = {}
 
-    allowed_keys = {"message", "warnings", "addColumns", "addDescriptor", "stats"}
+    allowed_keys = {"message", "warnings", "addColumns", "addDescriptor", "stats", "addAnalysis"}
     unknown_keys = set(result.keys()) - allowed_keys
     if unknown_keys:
         raise ValueError(f"Tool result contains unsupported keys: {sorted(unknown_keys)}")
@@ -430,16 +434,28 @@ def validate_tool_result(result: Any, dataset: Dict[str, Any]) -> Dict[str, Any]
             "dim": dim,
         }
 
+    if "addAnalysis" in result:
+        raw_analyses = result["addAnalysis"]
+        if isinstance(raw_analyses, dict):
+            raw_analyses = [raw_analyses]
+        if not isinstance(raw_analyses, list) or not (1 <= len(raw_analyses) <= 8):
+            raise ValueError("addAnalysis must contain 1 to 8 analysis-result objects")
+        try:
+            normalized["addAnalysis"] = [validate_analysis_result(entry) for entry in raw_analyses]
+        except AnalysisResultError as exc:
+            raise ValueError(f"Invalid addAnalysis result: {exc}") from exc
+
     if (
         "message" not in normalized
         and not normalized["warnings"]
         and not normalized["addColumns"]
         and "addDescriptor" not in normalized
         and not normalized["stats"]
+        and not normalized.get("addAnalysis")
     ):
         raise ValueError(
             "Tool returned an empty result. It must return at least one of: "
-            "message, warnings, addColumns, or stats."
+            "message, warnings, addColumns, addDescriptor, addAnalysis, or stats."
         )
 
     return normalized

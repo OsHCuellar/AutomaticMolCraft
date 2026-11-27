@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useStore } from "../store/store";
 import type { Dataset } from "../models/dataModel";
 import { getXYZ } from "../utils/xyzLoader";
@@ -13,8 +13,12 @@ type PersistedExternalToolRun = {
   toolId: string;
   toolName: string;
   startedAt: string;
-  status: "running" | "cancelled" | "completed" | "failed";
+  status: "queued" | "running" | "cancelled" | "completed" | "failed" | "interrupted";
+  jobId?: string;
   message?: string;
+  datasetSignature?: string;
+  appliedAt?: string;
+
 };
 
 function storageKeyForTool(toolId: string) {
@@ -108,6 +112,32 @@ type ToolRunResponse = {
   stats?: Record<string, any>;
 };
 
+type PluginJobStatus = {
+  jobId: string;
+  status: PersistedExternalToolRun["status"];
+  toolId: string;
+  toolName: string;
+  createdAt?: string;
+  startedAt?: string;
+  finishedAt?: string;
+  queuePosition?: number;
+  message?: string;
+  error?: string;
+  logTail?: string;
+  analysisResultIds?: string[];
+};
+
+// Detect accidental attempts to apply a job to a different compiled dataset.
+// This is a consistency check, not a cryptographic security fingerprint.
+function datasetSignature(ds: Dataset): string {
+  const raw = JSON.stringify(serializeDataset(ds));
+  let hash = 2166136261;
+  for (let i = 0; i < raw.length; i += 1) {
+    hash = Math.imul(hash ^ raw.charCodeAt(i), 16777619);
+  }
+  return `${raw.length}:${(hash >>> 0).toString(16)}`;
+}
+
 export default function ExternalToolPage({ tool }: { tool: ToolSpec }) {
   //const source = useStore(s => s.source)
   //const ds = useStore(s => s.dataset)
@@ -141,7 +171,8 @@ export default function ExternalToolPage({ tool }: { tool: ToolSpec }) {
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [runWarnings, setRunWarnings] = useState<string[]>([]);
   const [runStats, setRunStats] = useState<Record<string, any> | null>(null);
-  const abortControllerRef = useRef<AbortController | null>(null);
+  const [jobStatus, setJobStatus] = useState<PluginJobStatus | null>(null);
+  const [applying, setApplying] = useState(false);
   const [persistedRun, setPersistedRun] =
     useState<PersistedExternalToolRun | null>(() => readPersistedRun(tool.id));
 
@@ -166,9 +197,14 @@ export default function ExternalToolPage({ tool }: { tool: ToolSpec }) {
     setRunWarnings([]);
     setRunStats(null);
 
-    const restored = readPersistedRun(tool.id);
+    // Earlier versions stored a running flag without a backend job ID.
+    // Such flags cannot be resumed and must not lock the interface.
+    const saved = readPersistedRun(tool.id);
+    const restored = saved?.jobId ? saved : null;
+    if (saved && !saved.jobId) clearPersistedRun(tool.id);
     setPersistedRun(restored);
-    setRunBusy(restored?.status === "running");
+    setRunBusy(Boolean(restored && (restored.status === "running" || restored.status === "queued")));
+    setJobStatus(null);
   }, [tool.id]);
 
   const setFieldValue = React.useCallback((key: string, value: any) => {
@@ -184,27 +220,70 @@ export default function ExternalToolPage({ tool }: { tool: ToolSpec }) {
     });
   }, []);
 
+  // The job continues on the backend if the user switches workspaces or reloads.
+  useEffect(() => {
+    const jobId = persistedRun?.jobId;
+    if (!jobId) return;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const poll = async () => {
+      try {
+        const response = await fetch(`${BACKEND}/tools/jobs/${jobId}`);
+        const data = await response.json();
+        if (!response.ok) throw new Error(data?.detail || `HTTP ${response.status}`);
+        if (disposed) return;
+        const status = data as PluginJobStatus;
+        setJobStatus(status);
+        const next: PersistedExternalToolRun = {
+          ...readPersistedRun(tool.id)!,
+          toolId: tool.id,
+          toolName: tool.name,
+          startedAt: status.startedAt || status.createdAt || new Date().toISOString(),
+          status: status.status,
+          jobId,
+          message: status.message,
+        };
+        writePersistedRun(next);
+        setPersistedRun(next);
+        const busy = status.status === "running" || status.status === "queued";
+        setRunBusy(busy);
+        if (status.status === "completed") {
+          setRunError("");
+          setRunMessage(status.message || "Job completed. Apply the results to the current dataset below.");
+        } else if (status.status === "failed" || status.status === "interrupted") {
+          setRunError(status.error || `Job ${status.status}.`);
+        } else if (status.status === "cancelled") {
+          setRunError("Job cancelled.");
+        }
+        if (busy) timer = setTimeout(poll, 1500);
+      } catch (error: any) {
+        if (disposed) return;
+        setRunError(`Cannot check plugin job: ${error?.message || String(error)}`);
+        // The backend may be temporarily unavailable; retain the job ID and retry.
+        timer = setTimeout(poll, 3000);
+      }
+    };
+    void poll();
+    return () => {
+      disposed = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [tool.id, persistedRun?.jobId]);
+
   const runTool = async () => {
     if (!ds) return;
 
-    // VALIDATION
     const errors: Record<string, string> = {};
     for (const field of tool.inputs || []) {
       const value = formValues[field.key];
-
       if (
         field.required &&
-        (value === undefined ||
-          value === null ||
-          value === "" ||
+        (value === undefined || value === null || value === "" ||
           (Array.isArray(value) && value.length === 0))
       ) {
         errors[field.key] = "This field is required";
-      } else if (
-        field.type === "integer" &&
-        value !== "" &&
-        !Number.isInteger(Number(value))
-      ) {
+      } else if (field.type === "integer" && value !== "" && !Number.isInteger(Number(value))) {
         errors[field.key] = "Must be an integer";
       } else if (field.type === "float" && value !== "" && isNaN(Number(value))) {
         errors[field.key] = "Must be a number";
@@ -216,130 +295,115 @@ export default function ExternalToolPage({ tool }: { tool: ToolSpec }) {
       return;
     }
 
+    clearPersistedRun(tool.id);
+    setPersistedRun(null);
     setRunBusy(true);
-    const persisted: PersistedExternalToolRun = {
-      toolId: tool.id,
-      toolName: tool.name,
-      startedAt: new Date().toISOString(),
-      status: "running",
-      message: "The backend request is running.",
-    };
-    setPersistedRun(persisted);
-    writePersistedRun(persisted);
-    setRunMessage("");
+    setRunMessage("Preparing job input…");
     setRunError("");
     setRunWarnings([]);
     setRunStats(null);
-
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
+    setJobStatus(null);
 
     try {
-      //const xyzById = await buildXyzById(ds, source)
       const xyzById = tool.needsXyz ? await buildXyzById(ds, source) : {};
-      console.log(
-        "basic_geom xyz loaded:",
-        Object.keys(xyzById).length,
-        "of",
-        ds.ids.length,
-      );
-
-      //const payload = {
-      //  dataset: serializeDataset(ds),
-      //  xyzById,
-      //  params: formValues,
-      //}
-      //const payload = {
-      //  dataset: {
-      //    ...serializeDataset(ds),
-      //    xyzById,
-      //  },
-      //  params: formValues,
-      //}
       const payload = {
-        dataset: {
-          ...(serializedDataset || serializeDataset(ds)),
-          xyzById,
-        },
+        dataset: { ...(serializedDataset || serializeDataset(ds)), xyzById },
         params: formValues,
       };
-
-      const resp = await fetch(`${BACKEND}/tools/${tool.id}/run`, {
+      const signature = datasetSignature(ds);
+      const response = await fetch(`${BACKEND}/tools/${tool.id}/jobs`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
-        signal: controller.signal,
       });
-      const data = await resp.json();
-      if (!resp.ok) throw new Error(data?.detail || `HTTP ${resp.status}`);
+      const data = await response.json();
+      if (!response.ok) throw new Error(data?.detail || `HTTP ${response.status}`);
+      const status = data as PluginJobStatus;
+      const persisted: PersistedExternalToolRun = {
+        toolId: tool.id,
+        toolName: tool.name,
+        startedAt: status.createdAt || new Date().toISOString(),
+        jobId: status.jobId,
+        status: status.status,
+        datasetSignature: signature,
+      };
+      writePersistedRun(persisted);
+      setPersistedRun(persisted);
+      setJobStatus(status);
+      setRunMessage("Job queued. It will continue if you leave this page.");
+    } catch (err: any) {
+      setRunBusy(false);
+      setRunMessage("");
+      setRunError(err?.message || String(err));
+    }
+  };
 
-      const result = data as ToolRunResponse;
+  const cancelRun = async () => {
+    const jobId = persistedRun?.jobId;
+    if (!jobId) return;
+    try {
+      const response = await fetch(`${BACKEND}/tools/jobs/${jobId}`, { method: "DELETE" });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data?.detail || `HTTP ${response.status}`);
+      const next: PersistedExternalToolRun = { ...persistedRun!, status: data.status };
+      writePersistedRun(next);
+      setPersistedRun(next);
+      setJobStatus(data);
+      setRunBusy(false);
+      setRunError("Job cancelled.");
+    } catch (err: any) {
+      setRunError(`Cancellation failed: ${err?.message || String(err)}`);
+    }
+  };
 
-      if (result.addColumns?.length) {
-        addColumns(result.addColumns);
-      }
-
+  const applyRun = async () => {
+    const jobId = persistedRun?.jobId;
+    if (!ds || !jobId || persistedRun?.status !== "completed") return;
+    if (!persistedRun.datasetSignature || datasetSignature(ds) !== persistedRun.datasetSignature) {
+      setRunError("The current dataset differs from the one submitted with this job. Reload the original dataset before applying the result.");
+      return;
+    }
+    setApplying(true);
+    setRunError("");
+    try {
+      const response = await fetch(`${BACKEND}/tools/jobs/${jobId}/result`);
+      const data = await response.json();
+      if (!response.ok) throw new Error(data?.detail || `HTTP ${response.status}`);
+      const result = data as ToolRunResponse & { analysisResultIds?: string[] };
+      if (result.addColumns?.length) addColumns(result.addColumns);
       const warnings = [...(result.warnings || [])];
-
       if (result.addDescriptor) {
         const out = addDescriptor({
           name: result.addDescriptor.name,
           valuesById: result.addDescriptor.valuesById,
           dtype: result.addDescriptor.dtype || "float32",
-          source: result.addDescriptor.source || {
-            kind: "tool",
-            label: tool.name,
-          },
+          source: result.addDescriptor.source || { kind: "tool", label: tool.name },
         });
         if (out.warning) warnings.push(out.warning);
       }
-
-      clearPersistedRun(tool.id);
-      setPersistedRun(null);
-      setRunMessage(result.message || `Tool ${tool.name} finished.`);
-      setRunError("");
       setRunWarnings(warnings);
       setRunStats(result.stats || null);
+      const analysisCount = result.analysisResultIds?.length || 0;
+      setRunMessage(`${result.message || `${tool.name} finished.`}${analysisCount ? ` ${analysisCount} analysis result(s) saved in the analysis-results store.` : ""}`);
+      const next: PersistedExternalToolRun = {
+        ...persistedRun, appliedAt: new Date().toISOString(),
+      };
+      writePersistedRun(next);
+      setPersistedRun(next);
     } catch (err: any) {
-      const wasCancelled = err?.name === "AbortError";
-      if (wasCancelled) {
-        clearPersistedRun(tool.id);
-        setPersistedRun(null);
-      } else {
-        const failed: PersistedExternalToolRun = {
-          toolId: tool.id,
-          toolName: tool.name,
-          startedAt: persisted.startedAt,
-          status: "failed",
-          message: err?.message || String(err),
-        };
-        writePersistedRun(failed);
-        setPersistedRun(failed);
-      }
-      setRunMessage("");
-      setRunError(
-        wasCancelled ? "Tool run cancelled." : err?.message || String(err),
-      );
-      setRunWarnings([]);
-      setRunStats(null);
+      setRunError(`Could not apply result: ${err?.message || String(err)}`);
     } finally {
-      abortControllerRef.current = null;
-      setRunBusy(false);
+      setApplying(false);
     }
-  };
-
-  const cancelRun = () => {
-    abortControllerRef.current?.abort();
-    clearPersistedRun(tool.id);
-    setPersistedRun(null);
-    setRunBusy(false);
-    setRunError("Tool run cancelled.");
   };
 
   const clearStoredRun = () => {
     clearPersistedRun(tool.id);
     setPersistedRun(null);
+    setJobStatus(null);
     setRunBusy(false);
+    setRunMessage("");
+    setRunError("");
   };
 
   return (
@@ -379,13 +443,18 @@ export default function ExternalToolPage({ tool }: { tool: ToolSpec }) {
             marginTop: 12,
           }}
         >
-          {runBusy ? <button onClick={cancelRun}>Cancel</button> : null}
-          <button onClick={runTool} disabled={!ds || runBusy}>
+          {runBusy && persistedRun?.jobId ? <button onClick={cancelRun}>Cancel job</button> : null}
+          {persistedRun?.status === "completed" && !persistedRun.appliedAt ? (
+            <button onClick={applyRun} disabled={!ds || applying}>
+              {applying ? "Applying…" : "Apply completed results"}
+            </button>
+          ) : null}
+          <button onClick={runTool} disabled={!ds || runBusy || applying}>
             {runBusy ? "Running…" : "Run tool"}
           </button>
         </div>
 
-        {runBusy ? (
+        {(runBusy || jobStatus || persistedRun?.status === "completed") ? (
           <div
             style={{
               marginTop: 10,
@@ -395,26 +464,39 @@ export default function ExternalToolPage({ tool }: { tool: ToolSpec }) {
               background: "#101923",
             }}
           >
-            <div style={{ fontWeight: 700, marginBottom: 4 }}>Running tool</div>
+            <div style={{ fontWeight: 700, marginBottom: 4 }}>
+              Background job · {jobStatus?.status || persistedRun?.status || "preparing"}
+            </div>
             <div className="legend">
-              {abortControllerRef.current
-                ? `Please wait while the backend executes ${tool.name}.`
-                : `${tool.name} was started earlier. Plug-in tools do not have backend job polling yet, so this status is restored from local browser state.`}
+              {jobStatus?.queuePosition ? `Queue position: ${jobStatus.queuePosition}. ` : ""}
+              {persistedRun?.jobId ? `Job ID: ${persistedRun.jobId}` : "Preparing input…"}
             </div>
             {persistedRun?.startedAt ? (
               <div className="legend" style={{ marginTop: 4 }}>
-                Started: {new Date(persistedRun.startedAt).toLocaleString()}
+                Submitted: {new Date(persistedRun.startedAt).toLocaleString()}
               </div>
             ) : null}
-            {!abortControllerRef.current ? (
-              <div
-                style={{
-                  display: "flex",
-                  justifyContent: "flex-end",
-                  marginTop: 8,
-                }}
-              >
-                <button onClick={clearStoredRun}>Clear restored status</button>
+            {persistedRun?.status === "completed" && persistedRun.appliedAt ? (
+              <div className="legend" style={{ marginTop: 4 }}>
+                Results applied: {new Date(persistedRun.appliedAt).toLocaleString()}
+              </div>
+            ) : null}
+            {jobStatus?.analysisResultIds?.length ? (
+              <div className="legend" style={{ marginTop: 4 }}>
+                Stored analyses: {jobStatus.analysisResultIds.join(", ")}
+              </div>
+            ) : null}
+            {jobStatus?.logTail ? (
+              <details style={{ marginTop: 8 }}>
+                <summary>Worker output</summary>
+                <pre style={{ whiteSpace: "pre-wrap", maxHeight: 170, overflow: "auto" }}>
+                  {jobStatus.logTail}
+                </pre>
+              </details>
+            ) : null}
+            {!runBusy && persistedRun?.jobId ? (
+              <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 8 }}>
+                <button onClick={clearStoredRun}>Clear displayed job</button>
               </div>
             ) : null}
           </div>

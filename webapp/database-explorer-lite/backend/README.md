@@ -41,3 +41,8 @@ The backend now provides a generic, persistent table-result API at `/analysis-re
 See [docs/analysis-results.md](../../../docs/analysis-results.md) for the schema,
 example `curl` requests, limits, storage location, and tests. Existing plugin
 execution remains unchanged; the new API does not yet run computations.
+
+
+### External plug-in background jobs (Stage 2)
+
+The Plug-in Tools frontend now submits jobs to `POST /tools/{tool_id}/jobs`, polls `GET /tools/jobs/{job_id}`, and retrieves the result from `GET /tools/jobs/{job_id}/result`. Plugin work executes in a cancellable subprocess. The old synchronous `/tools/{tool_id}/run` remains available. Generic `addAnalysis` result tables are validated and persisted via Stage 1. See `docs/plugin-jobs.md` in the repository root.

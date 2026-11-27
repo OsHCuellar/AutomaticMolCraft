@@ -7,8 +7,8 @@ The **Plug-in tools** tab exposes custom external property predictors — dockin
 
 1. Open the **Plug-in tools** tab.
 2. Select a tool from the list. Its input fields are rendered automatically from the manifest.
-3. Fill in the required parameters and click **Run tool**.
-4. Results are applied to the dataset: `add_columns` tools add new visible columns; `add_descriptor` tools store a hidden per-molecule vector and add a visible `true`/`false` presence column with the descriptor's name.
+3. Fill in the required parameters and click **Run tool**. This submits an asynchronous background job; the page polls status and can cancel the job.
+4. After the job completes, click **Apply completed results**. Molecular results are then applied to the dataset: `add_columns` tools add new visible columns; `add_descriptor` tools store a hidden per-molecule vector and add a visible `true`/`false` presence column with the descriptor's name.
 
 ## Adding a plug-in
 
@@ -62,7 +62,7 @@ See `webapp/database-explorer-lite/backend/tools/external_tool_manifest_referenc
 
 ### `runner.py` contract
 
-The backend imports `runner.py` as a Python module in-process (no subprocess, no CLI flags) and calls a required function:
+For asynchronous jobs, the backend imports `runner.py` into a separate Python process and calls a required function. The original synchronous endpoint continues to import it in-process:
 
 ```python
 def run_tool(dataset, params):
@@ -96,3 +96,8 @@ Rules enforced by the backend:
 - Raising a Python exception (or an unhandled `ModuleNotFoundError` for a missing dependency) fails the run with an error message shown in the UI; nothing partial is applied.
 
 See `webapp/database-explorer-lite/backend/tools/external_tool_manifest_reference.md` for the full manifest and result schema, and `webapp/database-explorer-lite/backend/tools/{row_index,basic_geom_descriptor,PCA}/` for complete working examples of both output modes.
+
+
+## Background jobs and analysis-level results
+
+See [Asynchronous Plug-in Jobs](plugin-jobs.md) for the job API, progress, cancellation, output persistence, and the new `addAnalysis` table result format.
