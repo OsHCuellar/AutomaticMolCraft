@@ -15,6 +15,7 @@ import { useStore } from '../store/store'
 import DatasetBuilder from './DatasetBuilder'
 import GeneratedMoleculesBuilder from './GeneratedMoleculesBuilder'
 import DownloadDatasetSection from './DownloadDatasetSection'
+import AnalysisResultsPage from './AnalysisResultsPage'
 import DataTable from './DataTable'
 import DatasetFilterPanel from './DatasetFilterPanel'
 import { useUIStore } from '../store/uiStore'
@@ -318,9 +319,12 @@ function moveItem(arr: string[], from: number, to: number) {
 type ManagementPageProps = {
   stagedSources: StagedSource[]
   setStagedSources: React.Dispatch<React.SetStateAction<StagedSource[]>>
+  analysisResultCount: number | null
+  onAnalysisResultCountChange: (count: number) => void
+  onOpenAnalysisPlot: (resultId: string, tableId: string) => void
 }
 
-function ManagementPage({ stagedSources, setStagedSources }: ManagementPageProps) {
+function ManagementPage({ stagedSources, setStagedSources, analysisResultCount, onAnalysisResultCountChange, onOpenAnalysisPlot }: ManagementPageProps) {
   const ds = useStore(s => s.dataset)
   const fullDataset = useStore(s => s.fullDataset)
   const source = useStore(s => s.source)
@@ -332,6 +336,9 @@ function ManagementPage({ stagedSources, setStagedSources }: ManagementPageProps
   const renameDataSource = useStore(s => s.renameDataSource)
 
   const pushToast = useUIStore(s => s.pushToast)
+  // Persisted analysis tables can be inspected/exported without loading molecules.
+  // Expand automatically for bookmarks to the old #results tab.
+  const [savedResultsOpen, setSavedResultsOpen] = useState(() => window.location.hash.slice(1) === 'results')
 
   const { size: filterPanelWidth, startDrag: startFilterDrag } = useSplitPane('mgmt-filter-panel-width', 300, 200, 600)
 
@@ -1954,6 +1961,36 @@ function ManagementPage({ stagedSources, setStagedSources }: ManagementPageProps
       </div>
 
       <DownloadDatasetSection />
+
+      {/* Keep all exports together in Management; saved analysis results are
+          independent of the currently compiled molecular dataset. */}
+      <section className="card section-card" style={{ marginBottom: 12 }}>
+        <button
+          type="button"
+          className="col-expand-btn"
+          onClick={() => setSavedResultsOpen(open => !open)}
+          aria-expanded={savedResultsOpen}
+          aria-controls="saved-analysis-results-panel"
+          style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%', textAlign: 'left' }}
+        >
+          <span aria-hidden="true">{savedResultsOpen ? '▾' : '▸'}</span>
+          <span style={{ fontWeight: 700 }}>Saved analysis results</span>
+          {analysisResultCount != null && (
+            <span className="legend">({analysisResultCount.toLocaleString()})</span>
+          )}
+        </button>
+        <div className="legend" style={{ marginTop: 6 }}>
+          Browse and download numerical tables from plug-ins and imports, even without a loaded molecular dataset.
+        </div>
+        {savedResultsOpen && (
+          <div id="saved-analysis-results-panel" style={{ marginTop: 12 }}>
+            <AnalysisResultsPage
+              onCountChange={onAnalysisResultCountChange}
+              onOpenPlot={onOpenAnalysisPlot}
+            />
+          </div>
+        )}
+      </section>
 
       {compileMsg && (
         <div

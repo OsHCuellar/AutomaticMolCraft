@@ -1,0 +1,91 @@
+{
+  "manifestVersion": 1,
+  "id": "mi_individual",
+  "name": "MI — Individual Representation",
+  "description": "Characterize the dependence between a stored molecular descriptor and a numeric target. Produces analysis-level tables, not per-molecule properties.",
+  "needsXyz": false,
+  "inputs": [
+    {
+      "key": "descriptor_name",
+      "label": "Molecular representation",
+      "type": "descriptor",
+      "required": true
+    },
+    {
+      "key": "target",
+      "label": "Target property",
+      "type": "column_numeric",
+      "required": true
+    },
+    {
+      "key": "run_individual",
+      "label": "Individual-feature analysis",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "run_pairwise",
+      "label": "Within-representation feature pairs",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "run_full",
+      "label": "Full descriptor versus sum of features",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "max_pairs",
+      "label": "Maximum feature pairs",
+      "type": "integer",
+      "default": 5000
+    },
+    {
+      "key": "estimators",
+      "label": "MI estimators",
+      "type": "multiselect",
+      "required": true,
+      "default": [
+        "gaussian",
+        "gcmi",
+        "ksg"
+      ],
+      "options": [
+        {
+          "value": "gaussian",
+          "label": "Gaussian MI (L)"
+        },
+        {
+          "value": "gcmi",
+          "label": "Gaussian copula MI (M)"
+        },
+        {
+          "value": "ksg",
+          "label": "KSG MI (U)"
+        }
+      ]
+    },
+    {
+      "key": "k",
+      "label": "KSG neighbors (k)",
+      "type": "integer",
+      "default": 5
+    },
+    {
+      "key": "local_ksg",
+      "label": "Calculate KSG local reliability diagnostics for pairs",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "max_full_dimension",
+      "label": "Maximum full-descriptor dimension",
+      "type": "integer",
+      "default": 300
+    }
+  ],
+  "output": {
+    "kind": "add_analysis"
+  }
+}

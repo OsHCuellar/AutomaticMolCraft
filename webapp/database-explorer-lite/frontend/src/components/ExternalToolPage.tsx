@@ -72,6 +72,7 @@ export type ToolInput = {
     | "column"
     | "column_multi"
     | "column_numeric"
+    | "descriptor"
     | "column_categorical"
     | "column_multi_numeric"
     | "column_multi_categorical";
@@ -161,6 +162,7 @@ export default function ExternalToolPage({ tool }: { tool: ToolSpec }) {
     shallow,
   );
   const ds = useStore((s) => s.dataset);
+  const descriptorNames = useMemo(() => Object.keys(ds?.descriptors || {}), [ds?.descriptors]);
   const addColumns = useStore((s) => s.addColumns);
   const addDescriptor = useStore((s) => s.addDescriptor);
 
@@ -424,6 +426,7 @@ export default function ExternalToolPage({ tool }: { tool: ToolSpec }) {
                 allColumns={allColumns}
                 numericColumns={numericColumns}
                 categoricalColumns={categoricalColumns}
+                descriptorNames={descriptorNames}
                 setFieldValue={setFieldValue}
               />
               {fieldErrors[field.key] && (
@@ -444,7 +447,7 @@ export default function ExternalToolPage({ tool }: { tool: ToolSpec }) {
           }}
         >
           {runBusy && persistedRun?.jobId ? <button onClick={cancelRun}>Cancel job</button> : null}
-          {persistedRun?.status === "completed" && !persistedRun.appliedAt ? (
+          {persistedRun?.status === "completed" && !persistedRun.appliedAt && tool.output?.kind !== "add_analysis" ? (
             <button onClick={applyRun} disabled={!ds || applying}>
               {applying ? "Applying…" : "Apply completed results"}
             </button>
@@ -627,6 +630,7 @@ const FieldRow = React.memo(function FieldRow({
   allColumns,
   numericColumns,
   categoricalColumns,
+  descriptorNames,
   setFieldValue,
 }: {
   field: ToolInput;
@@ -634,6 +638,7 @@ const FieldRow = React.memo(function FieldRow({
   allColumns: string[];
   numericColumns: string[];
   categoricalColumns: string[];
+  descriptorNames: string[];
   setFieldValue: (key: string, value: any) => void;
 }) {
   const onChange = React.useCallback(
@@ -648,6 +653,7 @@ const FieldRow = React.memo(function FieldRow({
       columns={allColumns}
       numericColumns={numericColumns}
       categoricalColumns={categoricalColumns}
+      descriptorNames={descriptorNames}
       onChange={onChange}
     />
   );
@@ -660,6 +666,7 @@ const ToolField = React.memo(function ToolField({
   columns,
   numericColumns,
   categoricalColumns,
+  descriptorNames,
   onChange,
 }: {
   field: ToolInput;
@@ -667,6 +674,7 @@ const ToolField = React.memo(function ToolField({
   columns: string[];
   numericColumns: string[];
   categoricalColumns: string[];
+  descriptorNames: string[];
   onChange: (value: any) => void;
 }) {
   const label = field.label || field.key;
@@ -703,11 +711,14 @@ const ToolField = React.memo(function ToolField({
     field.type === "select" ||
     field.type === "column" ||
     field.type === "column_numeric" ||
+    field.type === "descriptor" ||
     field.type === "column_categorical"
   ) {
     let options;
 
-    if (field.type === "column") {
+    if (field.type === "descriptor") {
+      options = descriptorNames.map((c) => ({ value: c, label: c }));
+    } else if (field.type === "column") {
       options = columns.map((c) => ({ value: c, label: c }));
     } else if (field.type === "column_numeric") {
       options = numericColumns.map((c) => ({ value: c, label: c }));

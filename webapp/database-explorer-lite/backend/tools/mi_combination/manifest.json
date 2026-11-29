@@ -1,0 +1,91 @@
+{
+  "manifestVersion": 1,
+  "id": "mi_combination",
+  "name": "MI — Representation Combination",
+  "description": "Compare two stored descriptors, their concatenation, and cross-representation feature pairs.",
+  "needsXyz": false,
+  "inputs": [
+    {
+      "key": "descriptor_a",
+      "label": "Representation A",
+      "type": "descriptor",
+      "required": true
+    },
+    {
+      "key": "descriptor_b",
+      "label": "Representation B",
+      "type": "descriptor",
+      "required": true
+    },
+    {
+      "key": "target",
+      "label": "Target property",
+      "type": "column_numeric",
+      "required": true
+    },
+    {
+      "key": "run_full",
+      "label": "Full descriptor and concatenation MI",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "run_cross",
+      "label": "Cross-representation feature pairs",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "max_cross_pairs",
+      "label": "Maximum cross-feature pairs",
+      "type": "integer",
+      "default": 5000
+    },
+    {
+      "key": "estimators",
+      "label": "MI estimators",
+      "type": "multiselect",
+      "required": true,
+      "default": [
+        "gaussian",
+        "gcmi",
+        "ksg"
+      ],
+      "options": [
+        {
+          "value": "gaussian",
+          "label": "Gaussian MI (L)"
+        },
+        {
+          "value": "gcmi",
+          "label": "Gaussian copula MI (M)"
+        },
+        {
+          "value": "ksg",
+          "label": "KSG MI (U)"
+        }
+      ]
+    },
+    {
+      "key": "k",
+      "label": "KSG neighbors (k)",
+      "type": "integer",
+      "default": 5
+    },
+    {
+      "key": "local_ksg",
+      "label": "Calculate KSG local reliability diagnostics for pairs",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "max_full_dimension",
+      "label": "Maximum full-descriptor dimension",
+      "type": "integer",
+      "default": 300
+    }
+  ],
+  "output": {
+    "kind": "add_analysis"
+  }
+}

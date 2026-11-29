@@ -63,6 +63,7 @@ SUPPORTED_INPUT_TYPES = {
     "column_multi",
     "column_numeric",
     "column_categorical",
+    "descriptor",
     "column_multi_numeric",
     "column_multi_categorical",
 }
@@ -152,6 +153,7 @@ def _coerce_param(field: Dict[str, Any], value: Any) -> Any:
             "column",
             "column_numeric",
             "column_categorical",
+            "descriptor",
         }:
             return str(value)
 
@@ -227,6 +229,10 @@ def validate_params(spec: ToolSpec, params: Dict[str, Any], dataset: Dict[str, A
         elif field_type == "float":
             if not isinstance(value, (int, float)):
                 raise ToolError(f"Field '{label}' must be a number")
+
+        elif field_type == "descriptor":
+            if not isinstance(value, str) or value not in (dataset.get("descriptors") or {}):
+                raise ToolError(f"Descriptor '{value}' does not exist")
 
         elif field_type in {"column", "column_numeric", "column_categorical"}:
             if not isinstance(value, str):

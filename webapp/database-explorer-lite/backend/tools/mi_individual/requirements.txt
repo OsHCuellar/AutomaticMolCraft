@@ -1,0 +1,3 @@
+numpy
+infomeasure
+# Also install the research package geom_elec_diversity for Gaussian MI and GCMI.

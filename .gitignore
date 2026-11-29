@@ -92,3 +92,10 @@ CLAUDE.md
 Thumbs.db
 core
 core.*
+
+# Generated analysis results and asynchronous plugin jobs
+/analysis_results/
+/plugin_jobs/
+
+# xTB restart files
+xtbrestart

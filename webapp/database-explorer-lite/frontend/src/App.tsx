@@ -58,40 +58,9 @@ type TabId = (typeof TABS)[number]['id']
 
 function tabFromHash(): TabId {
   const h = window.location.hash.slice(1)
+  // Redirect old Saved results links to Management (where downloads now live).
+  if (h === 'results') return 'management'
   return TABS.some(t => t.id === h) ? (h as TabId) : 'management'
-}
-
-const localToolManifestModules = {
-  ...import.meta.glob('../../backend/tools/*/manifest.json', { eager: true }),
-}
-
-function normalizeToolManifest(mod: any): ToolSpec | null {
-  const raw = mod?.default ?? mod
-
-  if (!raw || typeof raw !== 'object') return null
-  if (!raw.id || !raw.name) return null
-
-  return {
-    id: String(raw.id),
-    name: String(raw.name),
-    description: raw.description ?? '',
-    inputs: Array.isArray(raw.inputs) ? raw.inputs : [],
-    hasRequirements: Boolean(raw.hasRequirements),
-    manifestVersion: raw.manifestVersion ?? 1,
-    output: raw.output ?? { kind: 'add_columns' },
-    needsXyz: Boolean(raw.needsXyz),
-  }
-}
-
-function loadLocalManifestTools(): ToolSpec[] {
-  const byId = new Map<string, ToolSpec>()
-
-  for (const mod of Object.values(localToolManifestModules)) {
-    const tool = normalizeToolManifest(mod)
-    if (tool) byId.set(tool.id, tool)
-  }
-
-  return Array.from(byId.values()).sort((a, b) => a.name.localeCompare(b.name))
 }
 
 function extractTools(data: any): ToolSpec[] {
@@ -142,12 +111,19 @@ export default function App() {
   // Dataset-level analysis plots are independent of per-molecule plot state.
   // They live in the same Visualization workspace/grid without changing legacy plots.
   const [analysisPlots, setAnalysisPlots] = useState<Array<{ id: string; kind: FullDataPlotKind; panel: { i: string; x: number; y: number; w: number; h: number } }>>([])
+  const [analysisResultCount, setAnalysisResultCount] = useState<number | null>(null)
   const analysisPlotsRef = useRef(analysisPlots)
   analysisPlotsRef.current = analysisPlots
 
-  const addFullDataPlot = (kind: FullDataPlotKind) => {
+  const addFullDataPlot = (kind: FullDataPlotKind, source?: { resultId: string; tableId: string }) => {
     const id = `analysis_${Math.random().toString(36).slice(2, 10)}`
+    if (source) {
+      try {
+        sessionStorage.setItem(`amc-analysis-plot-${id}`, JSON.stringify({ ...source, showConfig: true }))
+      } catch { /* works without session storage */ }
+    }
     setAnalysisPlots(current => [...current, { id, kind, panel: { i: id, x: 0, y: 9999, w: 6, h: 9 } }])
+    if (source) setTab('visualization')
   }
 
   const VIEWER_KEY = 'viewer'
@@ -163,6 +139,29 @@ export default function App() {
   const pushToast = useUIStore(s => s.pushToast)
 
   const [tab, setTab] = useState<TabId>(tabFromHash)
+  // The backend store, not the active molecule dataset, determines whether
+  // the two Full Data plot types can be used.
+  useEffect(() => {
+    const abort = new AbortController()
+    const updateCount = async () => {
+      try {
+        const response = await fetch(`${BACKEND}/analysis-results?limit=1`, { signal: abort.signal })
+        if (!response.ok) throw new Error(`HTTP ${response.status}`)
+        const data = await response.json()
+        if (!abort.signal.aborted) setAnalysisResultCount(typeof data.total === 'number' ? data.total : 0)
+      } catch {
+        if (!abort.signal.aborted) setAnalysisResultCount(0)
+      }
+    }
+    void updateCount()
+    window.addEventListener('analysis-results-changed', updateCount)
+    window.addEventListener('focus', updateCount)
+    return () => {
+      abort.abort()
+      window.removeEventListener('analysis-results-changed', updateCount)
+      window.removeEventListener('focus', updateCount)
+    }
+  }, [tab])
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const tabBarRef = useRef<HTMLDivElement>(null)
 
@@ -219,18 +218,9 @@ export default function App() {
     const loadTools = async () => {
       setLoadingTools(true)
 
-      const localTools = loadLocalManifestTools()
-
-      if (!cancelled && localTools.length > 0) {
-        setTools(localTools)
-        setToolErrors([])
-        setLoadingTools(false)
-        return
-      }
-
       const bases = Array.from(
         new Set([
-          BACKEND,
+          BACKEND || window.location.origin,
           'http://localhost:8000',
           'http://127.0.0.1:8000',
         ].filter(Boolean))
@@ -262,13 +252,11 @@ export default function App() {
 
             if (cancelled) return
 
-            if (backendTools.length > 0) {
-              setTools(backendTools)
-              setToolErrors(backendErrors)
-              return
-            }
-
-            errors.push(`${url}: JSON response did not contain tools`)
+            // The running backend is authoritative. Even an empty list is
+            // legitimate; never display bundled manifests that jobs cannot run.
+            setTools(backendTools)
+            setToolErrors(backendErrors)
+            return
           } catch (err: any) {
             errors.push(`${url}: ${err?.message || String(err)}`)
           }
@@ -277,7 +265,7 @@ export default function App() {
         if (!cancelled) {
           setTools([])
           setToolErrors([
-            `No tools loaded. Local manifest count: ${localTools.length}. Backend checks: ${errors.join(
+            `Cannot retrieve plug-in tools from the running backend. Checks: ${errors.join(
               ' | '
             )}`,
           ])
@@ -398,7 +386,9 @@ export default function App() {
             <>
               <span className="notice-dot notice-dot-idle" />
               <span>
-                Load molecules in Management, or select a Full Data plot to explore saved analysis results.
+                {analysisResultCount
+                  ? `${analysisResultCount} saved analysis result${analysisResultCount === 1 ? '' : 's'} available for Full Data plots.`
+                  : 'Load molecules in Management, or run/import an analysis to enable Full Data plots.'}
               </span>
             </>
           )}
@@ -462,6 +452,9 @@ export default function App() {
         <ManagementPage
           stagedSources={stagedSources}
           setStagedSources={setStagedSources}
+          analysisResultCount={analysisResultCount}
+          onAnalysisResultCountChange={setAnalysisResultCount}
+          onOpenAnalysisPlot={(resultId, tableId) => addFullDataPlot('scatter-full', { resultId, tableId })}
         />
       </div>
 
@@ -506,12 +499,12 @@ export default function App() {
 
             <div className="action-bar-sep" />
 
-            <button className="btn-action" onClick={() => addFullDataPlot('scatter-full')}>
+            <button className="btn-action" onClick={() => addFullDataPlot('scatter-full')} disabled={analysisResultCount === 0} title={analysisResultCount === 0 ? 'No saved analysis results available' : 'Plot a saved analysis table'}>
               <SquarePlus size={14} />
               2D Scatter · Full Data
             </button>
 
-            <button className="btn-action" onClick={() => addFullDataPlot('hist-full')}>
+            <button className="btn-action" onClick={() => addFullDataPlot('hist-full')} disabled={analysisResultCount === 0} title={analysisResultCount === 0 ? 'No saved analysis results available' : 'Plot a saved analysis table'}>
               <BarChart size={14} />
               Histogram · Full Data
             </button>
