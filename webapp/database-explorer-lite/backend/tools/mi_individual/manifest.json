@@ -2,6 +2,7 @@
   "manifestVersion": 1,
   "id": "mi_individual",
   "name": "MI — Individual Representation",
+  "category": "Mutual Information",
   "description": "Characterize the dependence between a stored molecular descriptor and a numeric target. Produces analysis-level tables, not per-molecule properties.",
   "needsXyz": false,
   "inputs": [

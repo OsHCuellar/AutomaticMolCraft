@@ -2,6 +2,7 @@
   "manifestVersion": 1,
   "id": "basic_geom_descriptor",
   "name": "Basic geom descriptor",
+  "category": "Descriptor Utilities",
   "description": "Computes [n_atoms, mean_pair_dist, std_pair_dist, max_pair_dist] from already loaded XYZ files using only NumPy.",
   "needsXyz": true,
   "inputs": [

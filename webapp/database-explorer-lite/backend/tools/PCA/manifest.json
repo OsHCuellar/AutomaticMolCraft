@@ -2,6 +2,7 @@
   "manifestVersion": 1,
   "id": "pca_descriptor",
   "name": "PCA descriptor",
+  "category": "Dimensionality Reduction",
   "description": "Runs a NumPy-only PCA on one stored descriptor and saves the first two principal components as numeric columns.",
   "needsXyz": false,
   "inputs": [

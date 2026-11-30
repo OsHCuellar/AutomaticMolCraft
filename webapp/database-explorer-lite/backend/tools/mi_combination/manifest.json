@@ -2,6 +2,7 @@
   "manifestVersion": 1,
   "id": "mi_combination",
   "name": "MI — Representation Combination",
+  "category": "Mutual Information",
   "description": "Compare two stored descriptors, their concatenation, and cross-representation feature pairs.",
   "needsXyz": false,
   "inputs": [

@@ -95,6 +95,7 @@ export type ToolSpec = {
   id: string;
   name: string;
   description?: string;
+  category?: string;
   inputs: ToolInput[];
   output?: any;
   hasRequirements?: boolean;

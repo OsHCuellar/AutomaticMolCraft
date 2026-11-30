@@ -2,6 +2,7 @@
   "manifestVersion": 1,
   "id": "descriptor_import",
   "name": "Import Descriptor",
+  "category": "Descriptor Utilities",
   "description": "Attach a precomputed CSV, NPY, or NPZ representation to the current molecular dataset. Molecule-ID matching is the default; row-order matching requires explicit confirmation.",
   "needsXyz": false,
   "inputs": [

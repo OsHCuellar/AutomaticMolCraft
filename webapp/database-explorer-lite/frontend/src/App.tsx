@@ -16,6 +16,7 @@ import { useStore } from './store/store'
 import { useUIStore } from './store/uiStore'
 import { BACKEND } from './config'
 import ExternalToolPage, { type ToolSpec } from './components/ExternalToolPage'
+import { categoryStorageKey, groupToolsByCategory } from './utils/toolCategories'
 import GenerationPage from './components/GenerationPage'
 import AnalysisToolsPage from './components/AnalysisToolsPage'
 import StructureGuidedGenerationPage from './components/StructureGuidedGenerationPage'
@@ -205,6 +206,19 @@ export default function App() {
     bar.style.setProperty('--tab-ind-width', `${active.offsetWidth}px`)
   }, [tab])
   const [tools, setTools] = useState<ToolSpec[]>([])
+  const groupedTools = React.useMemo(() => groupToolsByCategory(tools), [tools])
+  const [collapsedToolCategories, setCollapsedToolCategories] = useState<Record<string, boolean>>({})
+  const isCategoryCollapsed = (name: string) => {
+    const key = categoryStorageKey(name)
+    if (key in collapsedToolCategories) return collapsedToolCategories[key]
+    try { return window.localStorage.getItem(key) === 'collapsed' } catch { return false }
+  }
+  const toggleToolCategory = (name: string) => {
+    const key = categoryStorageKey(name)
+    const collapsed = !isCategoryCollapsed(name)
+    setCollapsedToolCategories(prev => ({ ...prev, [key]: collapsed }))
+    try { window.localStorage.setItem(key, collapsed ? 'collapsed' : 'expanded') } catch { /* optional persistence */ }
+  }
   const [toolErrors, setToolErrors] = useState<string[]>([])
   const [loadingTools, setLoadingTools] = useState(false)
   const [confirmResetOpen, setConfirmResetOpen] = useState(false)
@@ -476,12 +490,35 @@ export default function App() {
             </div>
           ) : (
             <div style={{ display: 'grid', gap: 16 }}>
-              {tools.map(tool => (
-                <ExternalToolPage key={tool.id} tool={tool} onOpenWorkflow={() => {
-                  setTab('analysis')
-                  window.setTimeout(() => document.getElementById('analysis-workflow')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 100)
-                }} />
-              ))}
+              {groupedTools.map(group => {
+                const collapsed = isCategoryCollapsed(group.name)
+                const categoryId = `plugin-category-${encodeURIComponent(group.name.toLocaleLowerCase())}`
+                return (
+                  <section key={categoryStorageKey(group.name)} className="card" style={{ padding: 12 }}>
+                    <button
+                      type="button"
+                      className="btn-action"
+                      aria-expanded={!collapsed}
+                      aria-controls={categoryId}
+                      onClick={() => toggleToolCategory(group.name)}
+                      style={{ width: '100%', justifyContent: 'space-between', textAlign: 'left' }}
+                    >
+                      <span style={{ fontWeight: 700 }}>{collapsed ? '▸' : '▾'} {group.name}</span>
+                      <span className="legend">{group.tools.length} {group.tools.length === 1 ? 'tool' : 'tools'}</span>
+                    </button>
+                    {!collapsed && (
+                      <div id={categoryId} style={{ display: 'grid', gap: 16, marginTop: 12 }}>
+                        {group.tools.map(tool => (
+                          <ExternalToolPage key={tool.id} tool={tool} onOpenWorkflow={() => {
+                            setTab('analysis')
+                            window.setTimeout(() => document.getElementById('analysis-workflow')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 100)
+                          }} />
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                )
+              })}
             </div>
           )}
         </div>

@@ -34,6 +34,7 @@ class ToolSpec:
             "id": self.id,
             "name": self.name,
             "description": self.description,
+            "category": self.raw.get("category", "").strip() or "Other Tools",
             "inputs": self.inputs,
             "hasRequirements": self.requirements_path is not None,
             "manifestVersion": self.raw.get("manifestVersion", 1),
@@ -75,11 +76,16 @@ def _validate_manifest(path: Path, data: Dict[str, Any]) -> ToolSpec:
     name = data.get("name")
     desc = data.get("description", "")
     inputs = data.get("inputs", [])
+    category = data.get("category")
 
     if not tool_id or not isinstance(tool_id, str):
         raise ToolError('manifest.json must define string field "id"')
     if not name or not isinstance(name, str):
         raise ToolError('manifest.json must define string field "name"')
+    if category is not None:
+        if not isinstance(category, str) or not category.strip():
+            raise ToolError('manifest.json field "category" must be a non-empty string when provided')
+        data["category"] = category.strip()
     if not isinstance(inputs, list):
         raise ToolError('manifest.json field "inputs" must be a list')
 
