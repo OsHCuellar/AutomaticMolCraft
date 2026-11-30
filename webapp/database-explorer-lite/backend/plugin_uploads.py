@@ -84,6 +84,16 @@ async def upload_plugin_file(file: UploadFile = File(...)) -> dict:
         await file.close()
 
 
+@router.get("/tools/uploads/{upload_id}")
+def get_plugin_upload(upload_id: str) -> dict:
+    """Preflight a saved file used by a later workflow step (no filesystem paths exposed)."""
+    try:
+        info = resolve_uploaded_file(upload_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"uploadId": upload_id, "filename": info["filename"], "size": info["size"]}
+
+
 @router.delete("/tools/uploads/{upload_id}")
 def delete_plugin_upload(upload_id: str) -> dict:
     try:

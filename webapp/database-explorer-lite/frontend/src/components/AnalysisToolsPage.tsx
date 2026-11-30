@@ -8,6 +8,9 @@ import { BACKEND } from '../config'
 import { buildXyzById, resolveXyzByIds } from '../utils/xyzLoader'
 import { createStagedSource } from '../utils/stagedSources'
 import type { StagedSource } from '../utils/stagedSources'
+import { FieldRow, type ToolSpec } from './ExternalToolPage'
+import { isToolFieldVisible } from '../utils/toolFieldVisibility'
+import { PLUGIN_WORKFLOW_ADD_EVENT, PREVIOUS_WORKFLOW_DESCRIPTOR, datasetIdsFingerprint, defaultPluginPostAction, type PluginWorkflowDraft } from '../utils/unifiedWorkflow'
 
 const SERIALIZED_DATASET_CACHE: WeakMap<Dataset, any> = new WeakMap()
 const ANALYSIS_QUEUE_STORAGE_KEY = 'molcraft.analysisJobsQueue.v1'
@@ -184,6 +187,11 @@ type WorkflowSourceRef = {
 }
 
 type AnalysisWorkflowStep = {
+  kind?: 'analysis' | 'plugin' // missing kind is a legacy Analysis Tools step
+  datasetFingerprint?: string // compiled molecule ID order for plugin steps
+  fileNames?: Record<string, string>
+  analysisResultIds?: string[]
+  logTail?: string
   id: string
   tool_id: string
   tool_name: string
@@ -724,7 +732,7 @@ function paramsSummary(params: Record<string, any>) {
   if (!entries.length) return 'default settings'
   const suffix = Object.keys(params || {}).length > entries.length ? ', ...' : ''
   return entries.map(([key, value]) => {
-    const displayValue = value === '__previous_vector__' ? 'previous vector output' : value
+    const displayValue = value === '__previous_vector__' ? 'previous vector output' : value === PREVIOUS_WORKFLOW_DESCRIPTOR ? 'previous workflow descriptor' : value
     return `${key}: ${Array.isArray(displayValue) ? displayValue.join(',') : String(displayValue)}`
   }).join(', ') + suffix
 }
@@ -1033,15 +1041,17 @@ function baseXyzIdsNeededForOptimizedRegistration(
 }
 
 type AnalysisToolsPageProps = {
+  pluginTools?: ToolSpec[]
   stagedSources: StagedSource[]
   setStagedSources: React.Dispatch<React.SetStateAction<StagedSource[]>>
 }
 
-export default function AnalysisToolsPage({ stagedSources, setStagedSources }: AnalysisToolsPageProps) {
+export default function AnalysisToolsPage({ stagedSources, setStagedSources, pluginTools = [] }: AnalysisToolsPageProps) {
   const ds = useStore(s => s.dataset)
   const source = useStore(s => s.source)
   const addColumns = useStore(s => s.addColumns)
   const addDescriptor = useStore(s => s.addDescriptor)
+  const removeColumns = useStore(s => s.removeColumns)
   const addMolecularVector = useStore(s => s.addMolecularVector)
   const addAtomProperty = useStore(s => s.addAtomProperty)
   const registerOptimizedGeometrySet = useStore(s => s.registerOptimizedGeometrySet)
@@ -1064,7 +1074,7 @@ export default function AnalysisToolsPage({ stagedSources, setStagedSources }: A
 
     if (ds) {
       const origins = uniqueSortedStrings(ds.ids.map((_id, i) => valueAt(dataSourceColumn, i)))
-      if (origins.length > 1) {
+      {
         options.push({
           value: sourceOptionValue('compiled_all', '__all__'),
           label: `All compiled sources (${origins.length} subsets, ${ds.ids.length.toLocaleString()} molecules)`,
@@ -1155,6 +1165,7 @@ export default function AnalysisToolsPage({ stagedSources, setStagedSources }: A
   const sourceRef = useRef(source)
   const stagedSourcesRef = useRef<StagedSource[]>(stagedSources)
   const workflowAbortRef = useRef(false)
+  const workflowCancelledRef = useRef(false)
   const workflowRunningRef = useRef(false)
   const formValuesByToolRef = useRef<Record<string, Record<string, any>>>(
     ANALYSIS_PAGE_STATE_CACHE.formValuesByTool || {}
@@ -1232,13 +1243,44 @@ export default function AnalysisToolsPage({ stagedSources, setStagedSources }: A
     workflowRef.current = workflow
   }, [workflow])
 
+  // Plug-in Tools publishes drafts to this same workflow. Analysis Tools remains
+  // the one owner of workflow persistence, ordering, and execution.
+  useEffect(() => {
+    const onAddPlugin = (event: Event) => {
+      const draft = (event as CustomEvent<PluginWorkflowDraft>).detail
+      if (!draft?.tool_id || !draft?.tool_name || !draft?.datasetFingerprint) return
+      const step: AnalysisWorkflowStep = {
+        id: makeWorkflowStepId(),
+        kind: 'plugin',
+        tool_id: draft.tool_id,
+        tool_name: draft.tool_name,
+        params: { ...draft.params },
+        datasetFingerprint: draft.datasetFingerprint,
+        fileNames: draft.fileNames,
+        sourceRef: { kind: 'compiled_all', originLabel: '__all__' },
+        postAction: defaultPluginPostAction(draft.outputKind),
+        status: 'idle',
+      }
+      setWorkflow(prev => ({
+        ...prev,
+        steps: [...prev.steps, step],
+        status: prev.status === 'completed' ? 'idle' : prev.status,
+        message: `Added ${draft.tool_name} from Plug-in Tools.`,
+        error: '',
+        updated_at: new Date().toISOString(),
+      }))
+    }
+    window.addEventListener(PLUGIN_WORKFLOW_ADD_EVENT, onAddPlugin)
+    return () => window.removeEventListener(PLUGIN_WORKFLOW_ADD_EVENT, onAddPlugin)
+  }, [])
+
   useEffect(() => {
     if (!workflow.steps.some(step => step.job_id)) return
     const queueByJobId = new Map(queue.map(item => [item.job_id, item]))
     setWorkflow(prev => {
       let changed = false
       const steps = prev.steps.map(step => {
-        if (!step.job_id) return step
+        if (!step.job_id || step.kind === 'plugin') return step
         const item = queueByJobId.get(step.job_id)
         if (!item) return step
         const nextStatus = isTerminalAnalysisStatus(item.status)
@@ -2189,6 +2231,7 @@ export default function AnalysisToolsPage({ stagedSources, setStagedSources }: A
       ))
     const defaultRegisterLabel = defaultOptimizedSourceLabel(selectedSourceOption.originLabel)
     const step: AnalysisWorkflowStep = {
+      kind: 'analysis',
       id: makeWorkflowStepId(),
       tool_id: selectedTool.id,
       tool_name: selectedTool.name,
@@ -2216,12 +2259,25 @@ export default function AnalysisToolsPage({ stagedSources, setStagedSources }: A
     setErrorMessage('')
   }
 
+  // Editing an upstream step invalidates completed downstream steps. Never
+  // silently skip downstream work using stale outputs from the old configuration.
   const updateWorkflowStep = (stepId: string, patch: Partial<AnalysisWorkflowStep>) => {
-    setWorkflow(prev => ({
-      ...prev,
-      steps: prev.steps.map(step => step.id === stepId ? { ...step, ...patch } : step),
-      updated_at: new Date().toISOString(),
-    }))
+    setWorkflow(prev => {
+      if (prev.status === 'running') return prev
+      const from = prev.steps.findIndex(step => step.id === stepId)
+      if (from < 0) return prev
+      return {
+        ...prev,
+        status: 'idle' as AnalysisWorkflowState['status'],
+        message: 'Workflow settings changed. Subsequent steps will run again; remove conflicting output descriptors or reload the dataset first.',
+        steps: prev.steps.map((step, index) => index < from ? step : {
+          ...step,
+          ...(index === from ? patch : {}),
+          status: 'idle', job_id: undefined, error: '', applied: false, registered: false,
+        }),
+        updated_at: new Date().toISOString(),
+      }
+    })
   }
 
   const moveWorkflowStep = (stepId: string, direction: -1 | 1) => {
@@ -2232,21 +2288,40 @@ export default function AnalysisToolsPage({ stagedSources, setStagedSources }: A
       const steps = [...prev.steps]
       const [step] = steps.splice(index, 1)
       steps.splice(nextIndex, 0, step)
-      return { ...prev, steps, updated_at: new Date().toISOString() }
+      const resetFrom = Math.min(index, nextIndex)
+      return {
+        ...prev,
+        status: 'idle' as AnalysisWorkflowState['status'],
+        message: 'Workflow order changed. Dependent steps will rerun; reload the dataset if prior outputs would conflict.',
+        steps: steps.map((item, i) => i < resetFrom ? item : {
+          ...item, status: 'idle' as WorkflowStepStatus, job_id: undefined, error: '', applied: false, registered: false,
+        }),
+        updated_at: new Date().toISOString(),
+      }
     })
   }
 
   const removeWorkflowStep = (stepId: string) => {
-    setWorkflow(prev => ({
-      ...prev,
-      steps: prev.steps.filter(step => step.id !== stepId),
-      activeStepId: prev.activeStepId === stepId ? '' : prev.activeStepId,
-      status: prev.activeStepId === stepId && prev.status === 'running' ? 'paused' : prev.status,
-      updated_at: new Date().toISOString(),
-    }))
+    setWorkflow(prev => {
+      if (prev.status === 'running') return prev
+      const index = prev.steps.findIndex(step => step.id === stepId)
+      if (index < 0) return prev
+      return {
+        ...prev,
+        steps: prev.steps.filter(step => step.id !== stepId).map((step, i) => i < index ? step : {
+          ...step, status: 'idle' as WorkflowStepStatus, job_id: undefined,
+          error: '', applied: false, registered: false,
+        }),
+        activeStepId: '',
+        status: 'idle' as AnalysisWorkflowState['status'],
+        message: 'Step removed. Dependent steps will rerun; reload the dataset if old outputs would conflict.',
+        updated_at: new Date().toISOString(),
+      }
+    })
   }
 
   const loadWorkflowStepIntoForm = (step: AnalysisWorkflowStep) => {
+    if (step.kind === 'plugin') return
     const tool = tools.find(t => t.id === step.tool_id)
     if (!tool) return
     setSelectedToolId(step.tool_id)
@@ -2314,10 +2389,161 @@ export default function AnalysisToolsPage({ stagedSources, setStagedSources }: A
     return current
   }
 
+  const fetchPluginJob = async (jobId: string) => {
+    const resp = await fetch(`${BACKEND}/tools/jobs/${jobId}`)
+    const data = await resp.json()
+    if (!resp.ok) throw new Error(getErrorMessage(data, `HTTP ${resp.status}`))
+    return data as {
+      jobId: string; status: WorkflowStepStatus | 'interrupted'; error?: string
+      createdAt?: string; startedAt?: string; finishedAt?: string
+      analysisResultIds?: string[]; logTail?: string
+    }
+  }
+
+  const awaitPluginJob = async (jobId: string) => {
+    let status = await fetchPluginJob(jobId)
+    while (status.status === 'queued' || status.status === 'running') {
+      if (workflowAbortRef.current) throw new Error('Workflow paused.')
+      await new Promise(resolve => window.setTimeout(resolve, 1600))
+      status = await fetchPluginJob(jobId)
+      setWorkflow(prev => ({
+        ...prev,
+        steps: prev.steps.map(step => step.job_id === jobId
+          ? { ...step, status: (status.status === 'queued' ? 'queued' : 'running') as WorkflowStepStatus } : step),
+      }))
+    }
+    if (status.status !== 'completed') {
+      setWorkflow(prev => ({
+        ...prev,
+        steps: prev.steps.map(step => step.job_id === jobId ? {
+          ...step, logTail: status.logTail || '', error: status.error || '',
+        } : step),
+      }))
+      throw new Error(status.error || `Plug-in job ${jobId} ended with status ${status.status}.`)
+    }
+    return status
+  }
+
+  const fetchPluginResult = async (jobId: string): Promise<AnalysisRunResponse & { removeColumns?: string[]; analysisResultIds?: string[] }> => {
+    const resp = await fetch(`${BACKEND}/tools/jobs/${jobId}/result`)
+    const data = await resp.json()
+    if (!resp.ok) throw new Error(getErrorMessage(data, `HTTP ${resp.status}`))
+    return data
+  }
+
+  const resolvePreviousPluginDescriptor = async (index: number) => {
+    for (let i = index - 1; i >= 0; i--) {
+      const prev = workflowRef.current.steps[i]
+      if (prev.status !== 'completed' || prev.postAction !== 'apply' || !prev.job_id) continue
+      let result: AnalysisRunResponse
+      if (prev.kind === 'plugin') {
+        result = await fetchPluginResult(prev.job_id)
+      } else {
+        result = await fetchApplyResult(prev.job_id)
+      }
+      const descriptorName = String(result.addDescriptor?.name || result.addDescriptors?.[0]?.name || '').trim()
+      if (descriptorName) return descriptorName
+    }
+    throw new Error('No completed, applied descriptor-producing step precedes this plugin. Move a descriptor step earlier in the workflow.')
+  }
+
+  const executePluginWorkflowStep = async (step: AnalysisWorkflowStep, index: number) => {
+    const tool = pluginTools.find(item => item.id === step.tool_id)
+    if (!tool) throw new Error(`Plug-in '${step.tool_name}' is unavailable in the running backend. Reload the plugin list.`)
+    const activeDataset = useStore.getState().dataset
+    if (!activeDataset) throw new Error(`Plug-in '${step.tool_name}' needs a compiled dataset.`)
+    if (datasetIdsFingerprint(activeDataset.ids.map(String)) !== step.datasetFingerprint) {
+      throw new Error(`Plug-in '${step.tool_name}' was configured for a different molecule ID order. Reload the original compiled dataset and add the step again.`)
+    }
+    const params = { ...step.params }
+    for (const field of tool.inputs || []) {
+      if (field.type === 'descriptor' && params[field.key] === PREVIOUS_WORKFLOW_DESCRIPTOR) {
+        params[field.key] = await resolvePreviousPluginDescriptor(index)
+      }
+      // File values are stored as server upload IDs, never browser File objects.
+      if (field.type === 'file' && params[field.key]) {
+        const resp = await fetch(`${BACKEND}/tools/uploads/${params[field.key]}`)
+        if (!resp.ok) throw new Error(`Uploaded file '${step.fileNames?.[field.key] || field.key}' is unavailable. Remove and re-add this workflow step with the file.`)
+      }
+      if (field.required && (params[field.key] === '' || params[field.key] == null || (Array.isArray(params[field.key]) && !params[field.key].length))) {
+        throw new Error(`Missing required setting '${field.label || field.key}' for ${step.tool_name}.`)
+      }
+    }
+
+    // Resume an already submitted job instead of launching a duplicate after a pause or refresh.
+    let jobId = step.job_id || ''
+    let status = jobId ? await fetchPluginJob(jobId) : null
+    if (!jobId || (status && !['queued', 'running', 'completed'].includes(status.status))) {
+      const activeSource = useStore.getState().source || sourceRef.current
+      const xyzById = tool.needsXyz ? await buildXyzById(activeDataset, activeSource as any) : {}
+      const resp = await fetch(`${BACKEND}/tools/${tool.id}/jobs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dataset: { ...serializeDataset(activeDataset), xyzById }, params }),
+      })
+      const data = await resp.json()
+      if (!resp.ok) throw new Error(getErrorMessage(data, `HTTP ${resp.status}`))
+      jobId = String(data.jobId || '')
+      if (!jobId) throw new Error('Backend did not return a plug-in job ID.')
+      status = data
+    }
+    workflowRef.current = {
+      ...workflowRef.current,
+      activeStepId: step.id,
+      steps: workflowRef.current.steps.map(item => item.id === step.id
+        ? { ...item, job_id: jobId, status: 'queued' as WorkflowStepStatus, error: '' } : item),
+    }
+    setWorkflow(prev => ({
+      ...prev,
+      activeStepId: step.id,
+      steps: prev.steps.map(item => item.id === step.id ? { ...item, job_id: jobId, status: 'queued' as WorkflowStepStatus, error: '' } : item),
+      updated_at: new Date().toISOString(),
+    }))
+    const completed = await awaitPluginJob(jobId)
+    if (workflowAbortRef.current) throw new Error('Workflow paused.')
+    if (step.postAction === 'register_optimized') throw new Error('Register optimized set is only available for Analysis Tools.')
+    if (step.postAction === 'apply') {
+      const latestDs = useStore.getState().dataset
+      if (!latestDs || datasetIdsFingerprint(latestDs.ids.map(String)) !== step.datasetFingerprint) {
+        throw new Error(`Cannot apply ${step.tool_name}: compiled dataset IDs changed during the job.`)
+      }
+      const result = await fetchPluginResult(jobId)
+      if (result.addColumns?.length) useStore.getState().addColumns(withAnalysisColumnIds(result, latestDs.ids.map(String)).addColumns!)
+      if (result.addDescriptor) {
+        useStore.getState().addDescriptor(result.addDescriptor)
+      }
+      if (result.removeColumns?.length) {
+        if (!result.addDescriptor) throw new Error('A plugin cannot remove source columns without producing a descriptor.')
+        useStore.getState().removeColumns(result.removeColumns)
+      }
+    }
+    workflowRef.current = {
+      ...workflowRef.current,
+      activeStepId: '',
+      steps: workflowRef.current.steps.map(item => item.id === step.id ? {
+        ...item, job_id: jobId, status: 'completed' as WorkflowStepStatus, error: '',
+        started_at: completed.startedAt, finished_at: completed.finishedAt,
+        analysisResultIds: completed.analysisResultIds || [], logTail: completed.logTail || '',
+        applied: step.postAction === 'apply' ? true : item.applied,
+      } : item),
+    }
+    setWorkflow(prev => ({
+      ...prev, activeStepId: '',
+      steps: prev.steps.map(item => item.id === step.id ? {
+        ...item, job_id: jobId, status: 'completed' as WorkflowStepStatus, error: '',
+        started_at: completed.startedAt, finished_at: completed.finishedAt,
+        analysisResultIds: completed.analysisResultIds || [], logTail: completed.logTail || '',
+        applied: step.postAction === 'apply' ? true : item.applied,
+      } : item),
+      message: `${step.tool_name} completed.`, error: '', updated_at: new Date().toISOString(),
+    }))
+  }
+
   const runWorkflow = async () => {
     if (workflowRunningRef.current || workflow.steps.length === 0) return
     workflowRunningRef.current = true
     workflowAbortRef.current = false
+    workflowCancelledRef.current = false
     setWorkflowBusy(true)
     setWorkflow(prev => ({ ...prev, status: 'running', error: '', message: 'Workflow running...', updated_at: new Date().toISOString() }))
     setErrorMessage('')
@@ -2328,6 +2554,16 @@ export default function AnalysisToolsPage({ stagedSources, setStagedSources }: A
         if (step.status === 'completed') continue
         if (workflowAbortRef.current) throw new Error('Workflow paused.')
 
+        if (step.kind === 'plugin') {
+          workflowRef.current = { ...workflowRef.current, activeStepId: step.id }
+          setWorkflow(prev => ({
+            ...prev, activeStepId: step.id, message: `Running plug-in ${step.tool_name}...`,
+            steps: prev.steps.map(item => item.id === step.id ? { ...item, status: 'running' as WorkflowStepStatus, error: '' } : item),
+            updated_at: new Date().toISOString(),
+          }))
+          await executePluginWorkflowStep(step, index)
+          continue
+        }
         const tool = tools.find(t => t.id === step.tool_id)
         if (!tool) throw new Error(`Workflow step '${step.tool_name}' uses an unavailable tool.`)
         const sourceOption = resolveWorkflowSourceOption(step.sourceRef)
@@ -2442,18 +2678,19 @@ export default function AnalysisToolsPage({ stagedSources, setStagedSources }: A
       pushToast('Analysis workflow completed.', 'success')
     } catch (err: any) {
       const message = err?.message || String(err)
-      const pausedStatus = workflowAbortRef.current ? 'paused' : 'failed'
+      const pausedStatus = workflowCancelledRef.current ? 'cancelled' : workflowAbortRef.current ? 'paused' : 'failed'
       const activeStepId = workflowRef.current.activeStepId
       setWorkflow(prev => ({
         ...prev,
         status: pausedStatus,
-        message: pausedStatus === 'paused' ? 'Workflow paused.' : '',
-        error: pausedStatus === 'paused' ? '' : message,
-        steps: prev.steps.map(step => step.id === activeStepId ? { ...step, status: pausedStatus === 'paused' ? 'idle' : 'failed', error: pausedStatus === 'paused' ? '' : message } : step),
+        message: pausedStatus === 'cancelled' ? 'Workflow cancelled.' : pausedStatus === 'paused' ? 'Workflow paused.' : '',
+        error: pausedStatus === 'failed' ? message : '',
+        steps: prev.steps.map(step => step.id === activeStepId ? { ...step, status: (pausedStatus === 'paused' ? 'idle' : pausedStatus === 'cancelled' ? 'cancelled' : 'failed') as WorkflowStepStatus, error: pausedStatus === 'failed' ? message : '' } : step),
         activeStepId: '',
         updated_at: new Date().toISOString(),
       }))
       if (pausedStatus === 'paused') setStatusMessage('Workflow paused.')
+      else if (pausedStatus === 'cancelled') setStatusMessage('Workflow cancelled.')
       else setErrorMessage(message)
     } finally {
       workflowRunningRef.current = false
@@ -2473,7 +2710,18 @@ export default function AnalysisToolsPage({ stagedSources, setStagedSources }: A
       return
     }
     workflowAbortRef.current = true
-    await cancelQueuedJob(active.job_id)
+    workflowCancelledRef.current = true
+    if (active.kind === 'plugin') {
+      try {
+        const resp = await fetch(`${BACKEND}/tools/jobs/${active.job_id}`, { method: 'DELETE' })
+        if (!resp.ok) throw new Error(getErrorMessage(await resp.json(), `HTTP ${resp.status}`))
+      } catch (err: any) {
+        setErrorMessage(`Plug-in cancellation failed: ${err?.message || String(err)}`)
+        return
+      }
+    } else {
+      await cancelQueuedJob(active.job_id)
+    }
     setWorkflow(prev => ({
       ...prev,
       status: 'cancelled',
@@ -2645,11 +2893,12 @@ export default function AnalysisToolsPage({ stagedSources, setStagedSources }: A
       </div>
 
       {statusMessage ? <div className="notice">{statusMessage}</div> : null}
-      <div className="card section-card analysis-workflow-card">
+      <div id="analysis-workflow" className="card section-card analysis-workflow-card">
         <div className="analysis-job-head">
           <div>
             <div className="analysis-tool-title gradient-text">Workflow</div>
             <div className="legend">{workflow.steps.length} step{workflow.steps.length === 1 ? '' : 's'} - {workflow.status}</div>
+            <div className="legend">One workflow for Analysis Tools and Plug-in Tools. Plug-in steps use the entire compiled dataset; outputs are applied before the next step. Keep the browser open while sequencing steps.</div>
           </div>
           <div className="analysis-workflow-actions">
             <button
@@ -2687,11 +2936,15 @@ export default function AnalysisToolsPage({ stagedSources, setStagedSources }: A
                 workflowSourceRefKey(sourceRefFromOption(option)) === workflowSourceRefKey(step.sourceRef)
               )?.value || ''
               const isLocked = workflow.status === 'running'
+              const stepSourceOptions = step.kind === 'plugin'
+                ? sourceOptions.filter(option => option.kind === 'compiled_all')
+                : sourceOptions
+              const pluginTool = step.kind === 'plugin' ? pluginTools.find(t => t.id === step.tool_id) : null
               return (
                 <div className="analysis-workflow-step" key={step.id}>
                   <div className="analysis-workflow-step-head">
                     <div>
-                      <div className="analysis-queue-title">{index + 1}. {step.tool_name}</div>
+                      <div className="analysis-queue-title">{index + 1}. {step.tool_name} <span className="legend">· {step.kind === 'plugin' ? 'Plug-in Tools' : 'Analysis Tools'}</span></div>
                       <div className="legend">{paramsSummary(step.params)}</div>
                     </div>
                     <div className={`generation-status ${step.status || 'idle'}`}>
@@ -2710,7 +2963,7 @@ export default function AnalysisToolsPage({ stagedSources, setStagedSources }: A
                         }}
                       >
                         {!sourceSelectValue ? <option value="">{workflowSourceLabel(step.sourceRef)}</option> : null}
-                        {sourceOptions.map(option => (
+                        {stepSourceOptions.map(option => (
                           <option key={option.value} value={option.value}>{option.label}</option>
                         ))}
                       </select>
@@ -2736,7 +2989,7 @@ export default function AnalysisToolsPage({ stagedSources, setStagedSources }: A
                       >
                         <option value="none">No post-action</option>
                         <option value="apply">Apply results</option>
-                        <option value="register_optimized">Register optimized set</option>
+                        {step.kind !== 'plugin' ? <option value="register_optimized">Register optimized set</option> : null}
                       </select>
                     </label>
                     {step.tool_id === 'xtb_geometry_optimization' ? (
@@ -2782,13 +3035,43 @@ export default function AnalysisToolsPage({ stagedSources, setStagedSources }: A
                       </>
                     ) : null}
                   </div>
+                  {pluginTool ? (
+                    <details style={{ marginTop: 8 }}>
+                      <summary>Edit plug-in settings</summary>
+                      <div style={{ display: 'grid', gap: 10, padding: '10px 4px' }}>
+                        {pluginTool.inputs.filter(field => isToolFieldVisible(
+                          field.visibleWhen,
+                          { ...step.params, ...Object.fromEntries(Object.entries(step.fileNames || {}).map(([key, name]) => [key, { name }])) }
+                        )).map(field => field.type === 'file' ? (
+                          <div className="legend" key={field.key}>
+                            {field.label || field.key}: {step.fileNames?.[field.key] || 'No file saved'}. To replace it, remove this step and add it again from Plug-in Tools.
+                          </div>
+                        ) : (
+                          <FieldRow
+                            key={field.key}
+                            field={field}
+                            value={step.params[field.key]}
+                            allColumns={ds?.columnOrder || Object.keys(ds?.columns || {})}
+                            numericColumns={ds?.meta.numericColumns || []}
+                            categoricalColumns={ds?.meta.categoricalColumns || []}
+                            descriptorNames={[...Object.keys(ds?.descriptors || {}), PREVIOUS_WORKFLOW_DESCRIPTOR]}
+                            setFieldValue={(key, value) => updateWorkflowStep(step.id, {
+                              params: { ...step.params, [key]: value }, status: 'idle', job_id: undefined, applied: false,
+                            })}
+                          />
+                        ))}
+                      </div>
+                    </details>
+                  ) : null}
                   <div className="analysis-queue-meta">
                     {step.job_id ? <span>Job ID: {step.job_id}</span> : null}
+                    {step.analysisResultIds?.length ? <span className="text-success">{step.analysisResultIds.length} saved analysis result(s) — browse/download in Management</span> : null}
                     <span>{postActionLabel(step.postAction)}</span>
                     {step.applied ? <span className="text-success">Applied</span> : null}
                     {step.registered ? <span className="text-success">Registered {step.registered_count?.toLocaleString() || ''}</span> : null}
                     {step.error ? <span className="text-danger">{step.error}</span> : null}
                   </div>
+                  {step.logTail ? <details><summary>Plug-in worker output</summary><pre style={{ maxHeight: 180, overflow: 'auto', whiteSpace: 'pre-wrap' }}>{step.logTail}</pre></details> : null}
                   <div className="analysis-queue-actions">
                     <button className="btn" onClick={() => moveWorkflowStep(step.id, -1)} disabled={isLocked || index === 0}>
                       <ArrowUp size={16} />
@@ -2796,7 +3079,7 @@ export default function AnalysisToolsPage({ stagedSources, setStagedSources }: A
                     <button className="btn" onClick={() => moveWorkflowStep(step.id, 1)} disabled={isLocked || index === workflow.steps.length - 1}>
                       <ArrowDown size={16} />
                     </button>
-                    <button className="btn" onClick={() => loadWorkflowStepIntoForm(step)} disabled={isLocked}>
+                    <button className="btn" onClick={() => loadWorkflowStepIntoForm(step)} disabled={isLocked || step.kind === 'plugin'} title={step.kind === 'plugin' ? 'Edit plug-in settings above' : undefined}>
                       <RefreshCw size={16} />
                       Load settings
                     </button>

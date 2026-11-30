@@ -6,6 +6,7 @@ import { buildXyzById } from "../utils/xyzLoader";
 import { shallow } from "zustand/shallow";
 import { BACKEND } from "../config";
 import { isToolFieldVisible, type ToolFieldVisibilityCondition } from "../utils/toolFieldVisibility";
+import { datasetIdsFingerprint, PREVIOUS_WORKFLOW_DESCRIPTOR, publishPluginWorkflowDraft } from "../utils/unifiedWorkflow";
 
 const SERIALIZED_DATASET_CACHE: WeakMap<Dataset, any> = new WeakMap();
 const EXTERNAL_TOOL_RUN_STORAGE_PREFIX = "molcraft.externalToolRun.";
@@ -145,7 +146,7 @@ function datasetSignature(ds: Dataset): string {
   return `${raw.length}:${(hash >>> 0).toString(16)}`;
 }
 
-export default function ExternalToolPage({ tool }: { tool: ToolSpec }) {
+export default function ExternalToolPage({ tool, onOpenWorkflow }: { tool: ToolSpec; onOpenWorkflow?: () => void }) {
   //const source = useStore(s => s.source)
   //const ds = useStore(s => s.dataset)
   const source = useStore((s) => s.source);
@@ -186,6 +187,8 @@ export default function ExternalToolPage({ tool }: { tool: ToolSpec }) {
   const [runStats, setRunStats] = useState<Record<string, any> | null>(null);
   const [jobStatus, setJobStatus] = useState<PluginJobStatus | null>(null);
   const [applying, setApplying] = useState(false);
+  const [addingWorkflow, setAddingWorkflow] = useState(false);
+  const [workflowMessage, setWorkflowMessage] = useState("");
   const [persistedRun, setPersistedRun] =
     useState<PersistedExternalToolRun | null>(() => readPersistedRun(tool.id));
 
@@ -209,6 +212,7 @@ export default function ExternalToolPage({ tool }: { tool: ToolSpec }) {
     setRunError("");
     setRunWarnings([]);
     setRunStats(null);
+    setWorkflowMessage("");
 
     // Earlier versions stored a running flag without a backend job ID.
     // Such flags cannot be resumed and must not lock the interface.
@@ -296,6 +300,8 @@ export default function ExternalToolPage({ tool }: { tool: ToolSpec }) {
           (Array.isArray(value) && value.length === 0))
       ) {
         errors[field.key] = "This field is required";
+      } else if (field.type === "descriptor" && value === PREVIOUS_WORKFLOW_DESCRIPTOR) {
+        errors[field.key] = "This reference is only available when running a workflow";
       } else if (field.type === "file" && value != null && value !== "" && !(value instanceof File)) {
         errors[field.key] = "Select a file";
       } else if (field.type === "integer" && value !== "" && !Number.isInteger(Number(value))) {
@@ -370,6 +376,65 @@ export default function ExternalToolPage({ tool }: { tool: ToolSpec }) {
       setRunBusy(false);
       setRunMessage("");
       setRunError(err?.message || String(err));
+    }
+  };
+
+  const addToWorkflow = async () => {
+    if (!ds || addingWorkflow) return;
+    const errors: Record<string, string> = {};
+    for (const field of visibleInputs) {
+      const value = formValues[field.key];
+      if (field.required && (value == null || value === "" || (Array.isArray(value) && value.length === 0))) {
+        errors[field.key] = "This field is required";
+      } else if (field.type === "file" && !(value instanceof File) && value != null && value !== "") {
+        errors[field.key] = "Select a file";
+      } else if (field.type === "integer" && value !== "" && !Number.isInteger(Number(value))) {
+        errors[field.key] = "Must be an integer";
+      } else if (field.type === "float" && value !== "" && !Number.isFinite(Number(value))) {
+        errors[field.key] = "Must be a number";
+      }
+    }
+    setFieldErrors(errors);
+    if (Object.keys(errors).length) {
+      setWorkflowMessage("Correct the highlighted fields before adding this step.");
+      return;
+    }
+    setAddingWorkflow(true);
+    setWorkflowMessage("");
+    try {
+      const params: Record<string, any> = {};
+      const fileNames: Record<string, string> = {};
+      for (const field of visibleInputs) {
+        const value = formValues[field.key];
+        if (value !== undefined) params[field.key] = value;
+        if (field.type !== "file") continue;
+        if (!(value instanceof File)) {
+          delete params[field.key];
+          continue;
+        }
+        const body = new FormData();
+        body.append("file", value, value.name);
+        const resp = await fetch(`${BACKEND}/tools/uploads`, { method: "POST", body });
+        const uploaded = await resp.json();
+        if (!resp.ok) throw new Error(uploaded?.detail || `Upload failed: HTTP ${resp.status}`);
+        params[field.key] = uploaded.uploadId;
+        fileNames[field.key] = value.name;
+      }
+      // Emit a single event handled by the existing Analysis Tools workflow.
+      // No File objects, dataset snapshots, or Python-specific paths enter localStorage.
+      publishPluginWorkflowDraft({
+        tool_id: tool.id,
+        tool_name: tool.name,
+        params,
+        fileNames,
+        outputKind: tool.output?.kind,
+        datasetFingerprint: datasetIdsFingerprint(ds.ids.map(String)),
+      });
+      setWorkflowMessage(`${tool.name} added to the workflow in Analysis Tools.`);
+    } catch (err: any) {
+      setWorkflowMessage(`Cannot add workflow step: ${err?.message || String(err)}`);
+    } finally {
+      setAddingWorkflow(false);
     }
   };
 
@@ -461,7 +526,7 @@ export default function ExternalToolPage({ tool }: { tool: ToolSpec }) {
                 allColumns={allColumns}
                 numericColumns={numericColumns}
                 categoricalColumns={categoricalColumns}
-                descriptorNames={descriptorNames}
+                descriptorNames={[...descriptorNames, PREVIOUS_WORKFLOW_DESCRIPTOR]}
                 setFieldValue={setFieldValue}
               />
               {fieldErrors[field.key] && (
@@ -487,10 +552,22 @@ export default function ExternalToolPage({ tool }: { tool: ToolSpec }) {
               {applying ? "Applying…" : "Apply completed results"}
             </button>
           ) : null}
+          <button onClick={addToWorkflow} disabled={!ds || addingWorkflow}>
+            {addingWorkflow ? "Preparing…" : "Add to workflow"}
+          </button>
           <button onClick={runTool} disabled={!ds || runBusy || applying}>
             {runBusy ? "Running…" : "Run tool"}
           </button>
         </div>
+
+        {workflowMessage ? (
+          <div className="notice" style={{ marginTop: 10 }}>
+            {workflowMessage}
+            {workflowMessage.includes("added to the workflow") && onOpenWorkflow ? (
+              <> {" "}<button className="btn" onClick={onOpenWorkflow}>View workflow in Analysis Tools</button></>
+            ) : null}
+          </div>
+        ) : null}
 
         {(runBusy || jobStatus || persistedRun?.status === "completed") ? (
           <div
@@ -659,7 +736,7 @@ function normalizeOptions(
   );
 }
 
-const FieldRow = React.memo(function FieldRow({
+export const FieldRow = React.memo(function FieldRow({
   field,
   value,
   allColumns,
@@ -767,7 +844,8 @@ const ToolField = React.memo(function ToolField({
     let options;
 
     if (field.type === "descriptor") {
-      options = descriptorNames.map((c) => ({ value: c, label: c }));
+      options = descriptorNames.map((c) => ({ value: c, label: c === PREVIOUS_WORKFLOW_DESCRIPTOR
+        ? "Descriptor from a previous workflow step" : c }));
     } else if (field.type === "column") {
       options = columns.map((c) => ({ value: c, label: c }));
     } else if (field.type === "column_numeric") {

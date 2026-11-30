@@ -435,7 +435,7 @@ export default function App() {
         className={tab === 'analysis' ? 'tab-pane tab-pane-active' : 'tab-pane'}
         style={{ flex: 1, minHeight: 0, overflow: 'auto', padding: 12 }}
       >
-        <AnalysisToolsPage stagedSources={stagedSources} setStagedSources={setStagedSources} />
+        <AnalysisToolsPage stagedSources={stagedSources} setStagedSources={setStagedSources} pluginTools={tools} />
       </div>
 
       <div
@@ -474,7 +474,10 @@ export default function App() {
           ) : (
             <div style={{ display: 'grid', gap: 16 }}>
               {tools.map(tool => (
-                <ExternalToolPage key={tool.id} tool={tool} />
+                <ExternalToolPage key={tool.id} tool={tool} onOpenWorkflow={() => {
+                  setTab('analysis')
+                  window.setTimeout(() => document.getElementById('analysis-workflow')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 100)
+                }} />
               ))}
             </div>
           )}
