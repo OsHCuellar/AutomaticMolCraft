@@ -34,6 +34,7 @@ from fastapi.staticfiles import StaticFiles
 from tool_runtime import discover_tools, run_tool, ToolError
 from analysis_results import router as analysis_results_router
 from plugin_jobs import router as plugin_jobs_router
+from plugin_uploads import router as plugin_uploads_router
 from training_config import (
     TASK_FAMILIES,
     PUBLIC_TASK_FAMILIES,
@@ -46,6 +47,7 @@ from training_config import (
 app = FastAPI()
 app.include_router(analysis_results_router)
 app.include_router(plugin_jobs_router)
+app.include_router(plugin_uploads_router)
 
 
 def _load_env_file(path: Path) -> None:

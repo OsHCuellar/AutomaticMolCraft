@@ -1,0 +1,1 @@
+"""Generic precomputed descriptor importer."""

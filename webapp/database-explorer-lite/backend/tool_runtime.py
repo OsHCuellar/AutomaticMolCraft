@@ -64,6 +64,7 @@ SUPPORTED_INPUT_TYPES = {
     "column_numeric",
     "column_categorical",
     "descriptor",
+    "file",
     "column_multi_numeric",
     "column_multi_categorical",
 }
@@ -146,6 +147,15 @@ def _coerce_param(field: Dict[str, Any], value: Any) -> Any:
         return None
 
     try:
+        if typ == "file":
+            from plugin_uploads import resolve_uploaded_file
+            if not isinstance(value, str):
+                raise ToolError(f"Parameter {key} must be an uploaded file token")
+            try:
+                return resolve_uploaded_file(value)
+            except ValueError as exc:
+                raise ToolError(f"Invalid file for {key}: {exc}") from exc
+
         if typ in {
             "string",
             "text",
@@ -230,6 +240,10 @@ def validate_params(spec: ToolSpec, params: Dict[str, Any], dataset: Dict[str, A
             if not isinstance(value, (int, float)):
                 raise ToolError(f"Field '{label}' must be a number")
 
+        elif field_type == "file":
+            if not isinstance(value, dict) or not value.get("path") or not value.get("filename"):
+                raise ToolError(f"Field '{label}' must be an uploaded file")
+
         elif field_type == "descriptor":
             if not isinstance(value, str) or value not in (dataset.get("descriptors") or {}):
                 raise ToolError(f"Descriptor '{value}' does not exist")
@@ -271,7 +285,7 @@ def validate_tool_result(result: Any, dataset: Dict[str, Any]) -> Dict[str, Any]
 
     normalized: Dict[str, Any] = {}
 
-    allowed_keys = {"message", "warnings", "addColumns", "addDescriptor", "stats", "addAnalysis"}
+    allowed_keys = {"message", "warnings", "addColumns", "addDescriptor", "removeColumns", "stats", "addAnalysis"}
     unknown_keys = set(result.keys()) - allowed_keys
     if unknown_keys:
         raise ValueError(f"Tool result contains unsupported keys: {sorted(unknown_keys)}")
@@ -376,6 +390,17 @@ def validate_tool_result(result: Any, dataset: Dict[str, Any]) -> Dict[str, Any]
         normalized["addColumns"] = []
 
 
+    if "removeColumns" in result:
+        removed = result["removeColumns"]
+        if not isinstance(removed, list) or any(not isinstance(name, str) for name in removed):
+            raise ValueError("removeColumns must be a list of column names")
+        if len(removed) != len(set(removed)):
+            raise ValueError("removeColumns contains duplicates")
+        for name in removed:
+            if name not in dataset_columns:
+                raise ValueError(f"Cannot remove nonexistent column '{name}'")
+        normalized["removeColumns"] = removed
+
     if "addDescriptor" in result:
         desc = result["addDescriptor"]
         if not isinstance(desc, dict):
@@ -455,6 +480,7 @@ def validate_tool_result(result: Any, dataset: Dict[str, Any]) -> Dict[str, Any]
         "message" not in normalized
         and not normalized["warnings"]
         and not normalized["addColumns"]
+        and not normalized.get("removeColumns")
         and "addDescriptor" not in normalized
         and not normalized["stats"]
         and not normalized.get("addAnalysis")

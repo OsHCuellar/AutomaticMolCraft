@@ -1,0 +1,14 @@
+{
+  "manifestVersion": 1,
+  "id": "descriptor_from_columns",
+  "name": "Columns → Descriptor",
+  "description": "Combine numeric columns into one molecular vector descriptor. Numbered columns (e.g. SPAHM_0, SPAHM_1) are sorted by index.",
+  "needsXyz": false,
+  "inputs": [
+    {"key":"descriptor_name","label":"New descriptor name","type":"string","required":true},
+    {"key":"columns","label":"Numeric component columns","type":"column_multi_numeric","required":true,
+     "help":"Select feature columns. Numbered component columns are ordered by their numeric suffix; otherwise use the selection order."},
+    {"key":"keep_columns","label":"Keep original numeric columns","type":"boolean","default":true}
+  ],
+  "output":{"kind":"add_descriptor"}
+}

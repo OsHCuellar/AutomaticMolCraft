@@ -6,6 +6,7 @@ import { useUIStore } from '../store/uiStore'
 import type { Dataset } from '../models/dataModel'
 import { resolveXyzByIds } from '../utils/xyzLoader'
 import { BACKEND } from '../config'
+import { npyFloat32Matrix, npyUnicodeStrings } from '../utils/npyDescriptor'
 
 const MAX_ZIP_ROWS = 5000
 const ASE_EXPORTED_SOURCE_COLUMN = 'compiled_data_source'
@@ -222,6 +223,7 @@ export default function DownloadDatasetSection() {
   const [filePrefix, setFilePrefix] = useState('')
   const [colPickerOpen, setColPickerOpen] = useState(false)
   const [includedCols, setIncludedCols] = useState<Set<string> | null>(null)
+  const [npzDescriptor, setNpzDescriptor] = useState('')
 
   const allColNames = useMemo(() => {
     if (!dataset) return [] as string[]
@@ -274,6 +276,8 @@ export default function DownloadDatasetSection() {
         ? (visibleIndices ? visibleIndices.length : dataset.ids.length)
         : fullDataset.ids.length
   const overZipLimit = exportRowCount > MAX_ZIP_ROWS
+  const descriptorNames = Object.keys(fullDataset.descriptors || {})
+  const effectiveDescriptor = descriptorNames.includes(npzDescriptor) ? npzDescriptor : descriptorNames[0] || ''
 
   const collectXyz = async (ds: Dataset) => {
     return resolveXyzByIds(ds.ids.map(String), source as any, {
@@ -333,6 +337,44 @@ export default function DownloadDatasetSection() {
     } finally {
       setBusy(null)
       setProgressText(null)
+    }
+  }
+
+  // Unlike CSV exports, NPZ preserves a single descriptor as an NxD array with
+  // aligned molecule IDs. It intentionally fails on missing components rather than
+  // silently inserting NaNs that would break scientific round trips.
+  const downloadDescriptorNpz = async () => {
+    if (!effectiveDescriptor) return
+    setBusy('npz')
+    try {
+      const base = getBaseDataset()
+      const record = base.descriptors?.[effectiveDescriptor] || fullDataset.descriptors?.[effectiveDescriptor]
+      if (!record) throw new Error(`Descriptor '${effectiveDescriptor}' is not available`)
+      const dim = record.dim
+      if (!Number.isInteger(dim) || dim < 1) throw new Error('Descriptor dimension is invalid')
+      const ids = base.ids.map(String)
+      const matrix = new Float32Array(ids.length * dim)
+      for (let i = 0; i < ids.length; i++) {
+        const vec = record.valuesById[ids[i]]
+        if (!Array.isArray(vec) || vec.length !== dim) {
+          throw new Error(`Descriptor '${effectiveDescriptor}' is missing for molecule ${ids[i]}. Select a complete subset to export.`)
+        }
+        for (let j = 0; j < dim; j++) {
+          const n = Number(vec[j])
+          if (!Number.isFinite(n)) throw new Error(`Invalid descriptor value for ${ids[i]}`)
+          matrix[i * dim + j] = n
+        }
+      }
+      const zip = new JSZip()
+      zip.file('ids.npy', npyUnicodeStrings(ids))
+      zip.file('values.npy', npyFloat32Matrix(matrix, ids.length, dim))
+      zip.file('descriptor_name.npy', npyUnicodeStrings([effectiveDescriptor]))
+      const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' })
+      downloadBlob(blob, prefixedName(`${scopeSuffix}_${sanitizeFileName(effectiveDescriptor)}.npz`))
+    } catch (err: any) {
+      pushToast(err?.message || String(err), 'error')
+    } finally {
+      setBusy(null)
     }
   }
 
@@ -525,8 +567,20 @@ export default function DownloadDatasetSection() {
               {busy === 'csv' ? 'Preparing…' : 'Download CSV only'}
             </button>
           </div>
+          {descriptorNames.length > 0 && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 10 }}>
+              <label htmlFor="npz-descriptor-export" style={{ fontWeight: 600 }}>Vector descriptor</label>
+              <select id="npz-descriptor-export" value={effectiveDescriptor} onChange={e => setNpzDescriptor(e.target.value)}>
+                {descriptorNames.map(name => <option value={name} key={name}>{name}</option>)}
+              </select>
+              <button onClick={downloadDescriptorNpz} disabled={!!busy || exportRowCount === 0}>
+                {busy === 'npz' ? 'Preparing…' : 'Download descriptor NPZ'}
+              </button>
+              <span className="legend">Preserves IDs and vector dimensions. Uses the selected export scope.</span>
+            </div>
+          )}
+          </div>
         </div>
       </div>
-    </div>
   )
 }

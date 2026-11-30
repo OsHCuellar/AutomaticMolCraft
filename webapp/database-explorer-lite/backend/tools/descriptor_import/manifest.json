@@ -1,0 +1,124 @@
+{
+  "manifestVersion": 1,
+  "id": "descriptor_import",
+  "name": "Import Descriptor",
+  "description": "Attach a precomputed CSV, NPY, or NPZ representation to the current molecular dataset. Molecule-ID matching is the default; row-order matching requires explicit confirmation.",
+  "needsXyz": false,
+  "inputs": [
+    {
+      "key": "descriptor_file",
+      "label": "Descriptor file (CSV, NPY or NPZ)",
+      "type": "file",
+      "accept": ".csv,.npy,.npz",
+      "required": true
+    },
+    {
+      "key": "descriptor_name",
+      "label": "New descriptor name",
+      "type": "string",
+      "required": true
+    },
+    {
+      "key": "matching",
+      "label": "Match descriptor rows",
+      "type": "select",
+      "required": true,
+      "default": "id",
+      "options": [
+        {
+          "value": "id",
+          "label": "By molecule ID (recommended)"
+        },
+        {
+          "value": "row_order",
+          "label": "By row order (only if identical ordering)"
+        }
+      ],
+      "help": "NPY files do not contain molecule IDs: choose row-order matching and confirm that the file rows match the dataset. CSV and NPZ can use ID matching."
+    },
+    {
+      "key": "confirm_row_order",
+      "label": "I confirm that file row order exactly matches the loaded dataset",
+      "type": "boolean",
+      "default": false,
+      "visibleWhen": [
+        {
+          "field": "matching",
+          "equals": "row_order"
+        }
+      ]
+    },
+    {
+      "key": "id_column",
+      "label": "CSV molecule ID column",
+      "type": "string",
+      "default": "id",
+      "visibleWhen": [
+        {
+          "field": "descriptor_file",
+          "fileExtensions": [
+            ".csv"
+          ]
+        },
+        {
+          "field": "matching",
+          "equals": "id"
+        }
+      ]
+    },
+    {
+      "key": "matrix_key",
+      "label": "NPZ descriptor matrix key",
+      "type": "string",
+      "default": "values",
+      "visibleWhen": [
+        {
+          "field": "descriptor_file",
+          "fileExtensions": [
+            ".npz"
+          ]
+        }
+      ]
+    },
+    {
+      "key": "ids_key",
+      "label": "NPZ molecule IDs key",
+      "type": "string",
+      "default": "ids",
+      "visibleWhen": [
+        {
+          "field": "descriptor_file",
+          "fileExtensions": [
+            ".npz"
+          ]
+        },
+        {
+          "field": "matching",
+          "equals": "id"
+        }
+      ]
+    },
+    {
+      "key": "allow_partial",
+      "label": "Allow missing molecule IDs (with warning)",
+      "type": "boolean",
+      "default": false,
+      "visibleWhen": [
+        {
+          "field": "matching",
+          "equals": "id"
+        },
+        {
+          "field": "descriptor_file",
+          "fileExtensions": [
+            ".csv",
+            ".npz"
+          ]
+        }
+      ]
+    }
+  ],
+  "output": {
+    "kind": "add_descriptor"
+  }
+}

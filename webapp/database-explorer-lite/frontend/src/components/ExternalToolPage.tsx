@@ -5,6 +5,7 @@ import { getXYZ } from "../utils/xyzLoader";
 import { buildXyzById } from "../utils/xyzLoader";
 import { shallow } from "zustand/shallow";
 import { BACKEND } from "../config";
+import { isToolFieldVisible, type ToolFieldVisibilityCondition } from "../utils/toolFieldVisibility";
 
 const SERIALIZED_DATASET_CACHE: WeakMap<Dataset, any> = new WeakMap();
 const EXTERNAL_TOOL_RUN_STORAGE_PREFIX = "molcraft.externalToolRun.";
@@ -73,6 +74,7 @@ export type ToolInput = {
     | "column_multi"
     | "column_numeric"
     | "descriptor"
+    | "file"
     | "column_categorical"
     | "column_multi_numeric"
     | "column_multi_categorical";
@@ -83,6 +85,9 @@ export type ToolInput = {
   max?: number;
   step?: number;
   help?: string;
+  accept?: string;
+  /** Optional UI conditions; all conditions must match for the field to appear. */
+  visibleWhen?: ToolFieldVisibilityCondition[];
 };
 
 export type ToolSpec = {
@@ -104,6 +109,7 @@ type ToolRunResponse = {
     kind?: string;
     values: Array<number | string | null>;
   }[];
+  removeColumns?: string[];
   addDescriptor?: {
     name: string;
     valuesById: Record<string, number[]>;
@@ -165,8 +171,13 @@ export default function ExternalToolPage({ tool }: { tool: ToolSpec }) {
   const descriptorNames = useMemo(() => Object.keys(ds?.descriptors || {}), [ds?.descriptors]);
   const addColumns = useStore((s) => s.addColumns);
   const addDescriptor = useStore((s) => s.addDescriptor);
+  const removeColumns = useStore((s) => s.removeColumns);
 
   const [formValues, setFormValues] = useState<Record<string, any>>({});
+  const visibleInputs = useMemo(
+    () => (tool.inputs || []).filter((field) => isToolFieldVisible(field.visibleWhen, formValues)),
+    [tool.inputs, formValues],
+  );
   const [runBusy, setRunBusy] = useState(false);
   const [runMessage, setRunMessage] = useState("");
   const [runError, setRunError] = useState("");
@@ -188,7 +199,7 @@ export default function ExternalToolPage({ tool }: { tool: ToolSpec }) {
     for (const field of tool.inputs || []) {
       if (field.default !== undefined) next[field.key] = field.default;
       else if (field.type === "boolean") next[field.key] = false;
-      else if (field.type === "multiselect" || field.type === "column_multi")
+      else if (["multiselect", "column_multi", "column_multi_numeric", "column_multi_categorical"].includes(field.type))
         next[field.key] = [];
       else next[field.key] = "";
     }
@@ -277,7 +288,7 @@ export default function ExternalToolPage({ tool }: { tool: ToolSpec }) {
     if (!ds) return;
 
     const errors: Record<string, string> = {};
-    for (const field of tool.inputs || []) {
+    for (const field of visibleInputs) {
       const value = formValues[field.key];
       if (
         field.required &&
@@ -285,6 +296,8 @@ export default function ExternalToolPage({ tool }: { tool: ToolSpec }) {
           (Array.isArray(value) && value.length === 0))
       ) {
         errors[field.key] = "This field is required";
+      } else if (field.type === "file" && value != null && value !== "" && !(value instanceof File)) {
+        errors[field.key] = "Select a file";
       } else if (field.type === "integer" && value !== "" && !Number.isInteger(Number(value))) {
         errors[field.key] = "Must be an integer";
       } else if (field.type === "float" && value !== "" && isNaN(Number(value))) {
@@ -308,9 +321,29 @@ export default function ExternalToolPage({ tool }: { tool: ToolSpec }) {
 
     try {
       const xyzById = tool.needsXyz ? await buildXyzById(ds, source) : {};
+      const params: Record<string, any> = {};
+      for (const field of visibleInputs) {
+        if (formValues[field.key] !== undefined) params[field.key] = formValues[field.key];
+      }
+      for (const field of visibleInputs) {
+        if (field.type !== "file") continue;
+        const chosen = formValues[field.key];
+        if (!(chosen instanceof File)) {
+          if (field.required) throw new Error(`Choose a file for ${field.label || field.key}`);
+          delete params[field.key];
+          continue;
+        }
+        setRunMessage(`Uploading ${chosen.name}…`);
+        const body = new FormData();
+        body.append("file", chosen, chosen.name);
+        const uploaded = await fetch(`${BACKEND}/tools/uploads`, { method: "POST", body });
+        const uploadInfo = await uploaded.json();
+        if (!uploaded.ok) throw new Error(uploadInfo?.detail || `File upload failed: HTTP ${uploaded.status}`);
+        params[field.key] = uploadInfo.uploadId;
+      }
       const payload = {
         dataset: { ...(serializedDataset || serializeDataset(ds)), xyzById },
-        params: formValues,
+        params,
       };
       const signature = datasetSignature(ds);
       const response = await fetch(`${BACKEND}/tools/${tool.id}/jobs`, {
@@ -383,6 +416,8 @@ export default function ExternalToolPage({ tool }: { tool: ToolSpec }) {
         });
         if (out.warning) warnings.push(out.warning);
       }
+      // Source columns are removed only after the new descriptor was successfully added.
+      if (result.removeColumns?.length) removeColumns(result.removeColumns);
       setRunWarnings(warnings);
       setRunStats(result.stats || null);
       const analysisCount = result.analysisResultIds?.length || 0;
@@ -415,7 +450,7 @@ export default function ExternalToolPage({ tool }: { tool: ToolSpec }) {
         <div className="legend">{tool.description}</div>
         <div> &nbsp; </div>
         <div style={{ display: "grid", gap: 10 }}>
-          {tool.inputs.map((field) => (
+          {visibleInputs.map((field) => (
             <div
               key={field.key}
               className={fieldErrors[field.key] ? "field-invalid" : undefined}
@@ -680,6 +715,21 @@ const ToolField = React.memo(function ToolField({
   const label = field.label || field.key;
   const commonStyle: React.CSSProperties = { width: "100%" };
 
+  if (field.type === "file") {
+    return (
+      <label style={{ display: "grid", gap: 4 }}>
+        <span>{label}</span>
+        <input
+          type="file"
+          accept={field.accept || undefined}
+          onChange={(event) => onChange(event.target.files?.[0] ?? null)}
+          style={commonStyle}
+        />
+        {field.help && <span className="legend">{field.help}</span>}
+      </label>
+    );
+  }
+
   if (field.type === "text") {
     return (
       <label style={{ display: "grid", gap: 4 }}>
@@ -743,6 +793,7 @@ const ToolField = React.memo(function ToolField({
             </option>
           ))}
         </select>
+        {field.help && <span className="legend">{field.help}</span>}
       </label>
     );
   }
@@ -800,6 +851,10 @@ const ToolField = React.memo(function ToolField({
             </label>
           ))}
         </div>
+        {Array.isArray(value) && value.length > 0 && (
+          <span className="legend">Selected order: {value.join(", ")}</span>
+        )}
+        {field.help && <span className="legend">{field.help}</span>}
       </div>
     );
   }
