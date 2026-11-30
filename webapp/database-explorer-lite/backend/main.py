@@ -5931,6 +5931,27 @@ def create_analysis_job(tool_id: str, payload: AnalysisToolRunRequest):
     return status
 
 
+@app.get("/analysis-tools/jobs/active")
+def list_active_analysis_jobs():
+    """Expose active analysis jobs for the global browser-close safety control."""
+    jobs = []
+    for path in ANALYSIS_WORK_DIR.glob("*/status.json"):
+        job_id = path.parent.name
+        try:
+            status = _analysis_read_job_status(job_id)
+        except (HTTPException, OSError, ValueError):
+            continue
+        if status.get("status") in {"queued", "running"}:
+            jobs.append({
+                "jobId": job_id,
+                "status": status["status"],
+                "toolName": status.get("tool_name") or status.get("tool_id") or "Analysis tool",
+                "createdAt": status.get("created_at"),
+            })
+    jobs.sort(key=lambda job: job.get("createdAt") or "")
+    return {"jobs": jobs}
+
+
 @app.get("/analysis-tools/jobs/{job_id}")
 def get_analysis_job(job_id: str):
     return _analysis_read_job_status(job_id)

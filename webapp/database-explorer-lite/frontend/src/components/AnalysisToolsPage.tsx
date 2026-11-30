@@ -1243,6 +1243,21 @@ export default function AnalysisToolsPage({ stagedSources, setStagedSources, plu
     workflowRef.current = workflow
   }, [workflow])
 
+  // Cancellation via the global active-jobs panel must also stop a workflow
+  // from dispatching subsequent steps, not just cancel the current worker.
+  useEffect(() => {
+    const onGlobalCancel = (event: Event) => {
+      const { jobId } = (event as CustomEvent<{jobId: string}>).detail || {}
+      if (!jobId || !workflowRunningRef.current) return
+      const active = workflowRef.current.steps.find(step => step.id === workflowRef.current.activeStepId)
+      if (active?.job_id !== jobId) return
+      workflowAbortRef.current = true
+      workflowCancelledRef.current = true
+    }
+    window.addEventListener('amc-job-cancelled', onGlobalCancel)
+    return () => window.removeEventListener('amc-job-cancelled', onGlobalCancel)
+  }, [])
+
   // Plug-in Tools publishes drafts to this same workflow. Analysis Tools remains
   // the one owner of workflow persistence, ordering, and execution.
   useEffect(() => {

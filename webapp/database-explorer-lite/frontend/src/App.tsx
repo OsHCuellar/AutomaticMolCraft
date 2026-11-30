@@ -10,6 +10,7 @@ import DataTable from './components/DataTable'
 import ManagementPage from './components/ManagementPage'
 import InfoPanel from './components/InfoPanel'
 import ToastHost from './components/ToastHost'
+import ActiveJobsSafety from './components/ActiveJobsSafety'
 // import PerformancePanel from './components/PerformancePanel'
 import { useStore } from './store/store'
 import { useUIStore } from './store/uiStore'
@@ -365,6 +366,8 @@ export default function App() {
       </div>
 
       <div className="tab-description">{tabDescriptions[tab]}</div>
+
+      <ActiveJobsSafety />
 
       {tab === 'visualization' && (
         <div className="notice">

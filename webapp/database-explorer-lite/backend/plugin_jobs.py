@@ -191,6 +191,27 @@ class PluginJobManager:
                     state["logTail"] = file.read().decode("utf-8", errors="replace")
             return state
 
+    def list_active(self) -> list[dict[str, Any]]:
+        """Return only queued/running jobs; ignore corrupt or partial status files."""
+        with self.lock:
+            jobs: list[dict[str, Any]] = []
+            for path in self.root.glob("*/status.json"):
+                job_id = path.parent.name
+                if not VALID_JOB_ID.fullmatch(job_id):
+                    continue
+                try:
+                    status = self._read_status(job_id)
+                except HTTPException:
+                    continue
+                if status.get("status") in {"queued", "running"}:
+                    jobs.append({
+                        "jobId": job_id,
+                        "status": status["status"],
+                        "toolName": status.get("toolName") or status.get("toolId") or "Plug-in tool",
+                        "createdAt": status.get("createdAt"),
+                    })
+            return sorted(jobs, key=lambda item: item.get("createdAt") or "")
+
     def result(self, job_id: str) -> dict[str, Any]:
         with self.lock:
             state = self._read_status(job_id)
@@ -345,6 +366,11 @@ def get_plugin_job_manager() -> PluginJobManager:
 @router.post("/tools/{tool_id}/jobs", status_code=202)
 def create_plugin_job(tool_id: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     return get_plugin_job_manager().submit(tool_id, payload)
+
+
+@router.get("/tools/jobs/active")
+def list_active_plugin_jobs() -> dict[str, Any]:
+    return {"jobs": get_plugin_job_manager().list_active()}
 
 
 @router.get("/tools/jobs/{job_id}")
