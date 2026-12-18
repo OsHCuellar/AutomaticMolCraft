@@ -3,7 +3,7 @@
 The three estimators intentionally follow the user's scientific notebook:
   L: geom_elec_diversity.gcmi.mi_gg  (Gaussian MI)
   M: geom_elec_diversity.gcmi.gcmi_no_pca_from_samples (GCMI)
-  U: infomeasure (KSG, normalize=False, noise_level=1e-10, p=infinity)
+  U: infomeasure (KSG, base=2, normalize=False, noise_level=1e-10, p=infinity)
 
 This module is independent of FastAPI, the job queue, and the web frontend.
 Scientific outputs are compatible with analysis-result schema v1.
@@ -18,6 +18,10 @@ import math
 import numpy as np
 
 LENSES = ("gaussian", "gcmi", "ksg")
+
+# Preserve the original KSG warning thresholds, expressed now in bits.
+_KSG_BOUND_TOL = 0.05 / math.log(2.0)
+_KSG_ZERO_TOL = 1e-12 / math.log(2.0)
 
 
 def selected_estimators(params: dict[str, Any]) -> tuple[str, ...]:
@@ -108,7 +112,7 @@ def estimate(X: np.ndarray, y: np.ndarray, estimator: str, k: int) -> float:
     if estimator == "ksg":
         return float(_ksg_module().mutual_information(
             X, y2, approach="ksg", k=k, normalize=False,
-            noise_level=1e-10, minkowski_p=np.inf,
+            noise_level=1e-10, minkowski_p=np.inf, base=2,
         ))
     raise ValueError(f"Unknown estimator: {estimator}")
 
@@ -120,14 +124,14 @@ def estimate_ksg_local(X: np.ndarray, y: np.ndarray, k: int) -> tuple[float, dic
         return 0.0, {"local_median": 0.0, "local_iqr": 0.0, "local_cv": 0.0}
     im = _ksg_module()
     est = im.estimator(X, y.reshape(-1, 1), measure="mi", approach="ksg", k=k,
-                       normalize=False, noise_level=1e-10, minkowski_p=np.inf)
+                       normalize=False, noise_level=1e-10, minkowski_p=np.inf, base=2)
     result = float(est.result())
     local = np.asarray(est.local_vals(), dtype=float)
     q25, q75 = np.quantile(local, [0.25, 0.75])
     mean, std = float(np.mean(local)), float(np.std(local))
     return result, {
         "local_mean": mean, "local_std": std,
-        "local_cv": float(std / abs(mean)) if abs(mean) >= 1e-12 else float("inf"),
+        "local_cv": float(std / abs(mean)) if abs(mean) >= _KSG_ZERO_TOL else float("inf"),
         "local_median": float(np.median(local)), "local_iqr": float(q75-q25),
         "local_q01": float(np.quantile(local, 0.01)),
         "local_q05": float(np.quantile(local, 0.05)),
@@ -150,11 +154,24 @@ def _finite_json(value):
     return value
 
 
+def _mi_bits_column(name: str) -> bool:
+    """MI values, differences, sums and local summaries have logarithmic units."""
+    return (
+        name.startswith(("L_", "M_", "U_", "sum_L_", "sum_M_", "sum_U_",
+                         "full_L_", "full_M_"))
+        or name in {"A_L", "A_M", "A_U", "max_U_individual"}
+        or (name.startswith("local_") and name not in {"local_cv", "local_collapse_warning"})
+    )
+
+
 def table(table_id: str, title: str, records: list[dict[str, Any]], schema: list[tuple[str, str]]):
     """Explicit schema retains types even for empty results or all-null columns."""
     return {
         "id": table_id, "title": title,
-        "columns": [{"name": name, "type": typ} for name, typ in schema],
+        "columns": [
+            {"name": name, "type": typ, **({"unit": "bits"} if _mi_bits_column(name) else {})}
+            for name, typ in schema
+        ],
         "rows": [[_finite_json(record.get(name)) for name, _ in schema] for record in records],
     }
 
@@ -297,8 +314,8 @@ def pairwise(X: np.ndarray, y: np.ndarray, ind: list[dict], name: str,
             row[f"{short}_i_plus_j"] = a + b if a is not None and b is not None else None
             row[f"A_{short}"] = row[pkey] - row[f"{short}_i_plus_j"] if row[pkey] is not None else None
         row["max_U_individual"] = max(row["U_i"], row["U_j"]) if "ksg" in estimators else None
-        bound = (row["U_pair"] < row["max_U_individual"] - 0.05) if "ksg" in estimators else False
-        collapse = (diagnostics.get("local_median", 1) <= 1e-12 and diagnostics.get("local_iqr", 1) <= 1e-12) if local_ksg and "ksg" in estimators else False
+        bound = (row["U_pair"] < row["max_U_individual"] - _KSG_BOUND_TOL) if "ksg" in estimators else False
+        collapse = (diagnostics.get("local_median", 1) <= _KSG_ZERO_TOL and diagnostics.get("local_iqr", 1) <= _KSG_ZERO_TOL) if local_ksg and "ksg" in estimators else False
         cv_warning = (diagnostics.get("local_cv", 0) > 10) if local_ksg and "ksg" in estimators else False
         warn = bool(collapse or cv_warning)
         row.update({"violates_ksg_bound": bool(bound), "fails_bound": bool(bound),
@@ -351,7 +368,7 @@ def run_single(dataset: dict, params: dict) -> dict:
             "stats": {"nValid": stats["n_samples"], "nFeatures": int(X.shape[1]), "nTables": len(tables)},
             "addAnalysis": {"schemaVersion": 1, "title": f"MI characterization: {name} → {target}",
                             "metadata": {"estimators": list(estimators), "nValid": stats["n_samples"],
-                                         "methodology": "Notebook-compatible Gaussian/GCMI/KSG estimators; KSG unnormalized"},
+                                         "miUnit": "bits", "methodology": "Notebook-compatible Gaussian/GCMI/KSG estimators in bits; KSG unnormalized"},
                             "parameters": params, "tables": tables}}
 
 
@@ -399,5 +416,5 @@ def run_combination(dataset: dict, params: dict) -> dict:
             "addAnalysis": {"schemaVersion": 1,
                 "title": f"MI comparison: {name_a} + {name_b} → {target}",
                 "metadata": {"estimators": list(estimators), "nValid": stats["n_samples"],
-                             "methodology": "Notebook-compatible Gaussian/GCMI/KSG estimators; KSG unnormalized"},
+                             "miUnit": "bits", "methodology": "Notebook-compatible Gaussian/GCMI/KSG estimators in bits; KSG unnormalized"},
                 "parameters": params, "tables": tables}}

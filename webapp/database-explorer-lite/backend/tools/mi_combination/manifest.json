@@ -55,15 +55,15 @@
       "options": [
         {
           "value": "gaussian",
-          "label": "Gaussian MI (L)"
+          "label": "Gaussian MI (L, bits)"
         },
         {
           "value": "gcmi",
-          "label": "Gaussian copula MI (M)"
+          "label": "Gaussian copula MI (M, bits)"
         },
         {
           "value": "ksg",
-          "label": "KSG MI (U)"
+          "label": "KSG MI (U, bits)"
         }
       ]
     },
