@@ -1,0 +1,56 @@
+{
+  "manifestVersion": 1,
+  "id": "pca_vector_descriptor",
+  "name": "PCA → Reduced descriptor",
+  "category": "Dimensionality Reduction",
+  "description": "Fit PCA to a stored fixed-length descriptor and save the retained principal-component scores as a new molecular descriptor. Also saves an explained-variance analysis table. The original descriptor is unchanged.",
+  "needsXyz": false,
+  "inputs": [
+    {
+      "key": "descriptor_name",
+      "label": "Input descriptor",
+      "type": "descriptor",
+      "required": true
+    },
+    {
+      "key": "output_name",
+      "label": "New descriptor name",
+      "type": "string",
+      "required": true
+    },
+    {
+      "key": "retention_mode",
+      "label": "Component selection",
+      "type": "select",
+      "default": "components",
+      "options": [
+        {"value": "components", "label": "Fixed number of components"},
+        {"value": "variance", "label": "Cumulative explained variance (%)"}
+      ]
+    },
+    {
+      "key": "n_components",
+      "label": "Number of principal components",
+      "type": "integer",
+      "default": 128,
+      "help": "Keep exactly this many PCs, in descending explained-variance order. Cannot exceed the numerical rank of the centered descriptor.",
+      "visibleWhen": [{"field": "retention_mode", "equals": "components"}]
+    },
+    {
+      "key": "variance_percent",
+      "label": "Minimum cumulative explained variance (%)",
+      "type": "float",
+      "default": 90,
+      "help": "Enter a percentage greater than 0 and at most 100 (e.g. 90, not 0.90). Keeps the smallest number of PCs meeting the target.",
+      "visibleWhen": [{"field": "retention_mode", "equals": "variance"}]
+    },
+    {
+      "key": "standardize",
+      "label": "Standardize input features before PCA",
+      "type": "boolean",
+      "default": false,
+      "help": "Off: centered PCA in the original feature units (recommended for binary Morgan fingerprints). On: scale varying features to unit standard deviation before PCA."
+    }
+  ],
+  "output": {"kind": "add_descriptor"}
+}
